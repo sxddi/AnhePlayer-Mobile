@@ -108,20 +108,31 @@ class MediaLibrarySessionCallback @Inject constructor(
             Log.w(TAG, "No resumption queue data. Loading empty list")
             return@future MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
         }
+        val startIndex = q.getQueuePosShuffled()
+        // [nbx v65] 钳制续播断点：持久化的 lastSongPos 若因退出时机异常接近/超过歌曲时长，
+        // 恢复后一播放就立即结束并跳到下一首。越界时改为从头播放，保证"接着当前歌"。
+        val durationMs = q.getCurrentSong()?.duration?.takeIf { it > 0 }?.times(1000L)
+        val safePosition = when {
+            durationMs == null -> q.lastSongPos // 未知时长保持原样
+            q.lastSongPos in 0 until durationMs -> q.lastSongPos
+            else -> C.TIME_UNSET // 越界/已播完 → 从头
+        }
         Log.i(TAG, "Resumption queue found. Loading queue: size = ${q.queue.size}, queue name = ${q.title}, " +
-                "queuePosShuffled = ${q.getQueuePosShuffled()}, lastSongPos = ${q.lastSongPos},")
+                "queuePosShuffled = $startIndex, lastSongPos = ${q.lastSongPos}, safePosition = $safePosition")
 
        if (isForPlayback) {
            return@future MediaItemsWithStartPosition(
                q.getCurrentQueueShuffled().map { it.toMediaItem() },
-               q.getQueuePosShuffled(),
-               q.lastSongPos
+               startIndex,
+               safePosition
            )
        } else {
+           // [nbx v65] 此处列表只有 1 首，startIndex 必须是 0；
+           // 原写法用队列位置(可能 >0)会越界，导致系统恢复位置错乱。
            return@future MediaItemsWithStartPosition(
                listOf(q.getCurrentSong()!!.toMediaItem()),
-               q.getQueuePosShuffled(),
-               q.lastSongPos
+               0,
+               safePosition
            )
        }
     }

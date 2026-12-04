@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SmallFloatingActionButton
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +72,7 @@ import com.dd3boh.outertune.constants.SongFilter
 import com.dd3boh.outertune.constants.SongFilterKey
 import com.dd3boh.outertune.constants.SongSortDescendingKey
 import com.dd3boh.outertune.constants.ShowBitrateKey
+import com.dd3boh.outertune.constants.PullToScanLibraryKey
 import com.dd3boh.outertune.constants.SongSortType
 import com.dd3boh.outertune.constants.SongSortTypeKey
 import com.dd3boh.outertune.constants.SwipeToQueueHomeKey
@@ -90,6 +93,7 @@ import com.dd3boh.outertune.ui.menu.DropdownItem
 import com.dd3boh.outertune.utils.rememberEnumPreference
 import com.dd3boh.outertune.utils.rememberPreference
 import com.dd3boh.outertune.viewmodels.SongsPagerViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -125,6 +129,8 @@ fun SongsPagerScreen(
     val swipeToQueueHome by rememberPreference(SwipeToQueueHomeKey, true)
     val swipeEnabled = swipeEnabledGlobal && swipeToQueueHome
     val showBitrate by rememberPreference(ShowBitrateKey, false)
+    // [nbx v53] 媒体库页下拉保持 3 秒扫描开关
+    val pullToScanEnabled by rememberPreference(PullToScanLibraryKey, true)
     var filter by rememberEnumPreference(SongFilterKey, SongFilter.LIBRARY)
 
     val likedSongs by viewModel.likedSongs.collectAsState()
@@ -243,6 +249,37 @@ fun SongsPagerScreen(
             }
             val lazyListState = rememberLazyListState()
 
+            // [nbx v53] 媒体库页下拉保持 3 秒才触发扫描；其它页不启用下拉扫描
+            val enablePull = pageFilter == SongFilter.LIBRARY && pullToScanEnabled
+            val pullState = rememberPullToRefreshState()
+            var pullAtThreshold by remember { mutableStateOf(false) }
+            var holdSeconds by remember { mutableIntStateOf(0) }
+            var pullArmed by remember { mutableStateOf(true) }
+            LaunchedEffect(Unit) {
+                snapshotFlow { pullState.distanceFraction >= 1f }
+                    .collect { pullAtThreshold = it }
+            }
+            LaunchedEffect(pullAtThreshold) {
+                // 松手回落后重新武装，允许下一次下拉
+                if (!pullAtThreshold) pullArmed = true
+            }
+            LaunchedEffect(pullAtThreshold, enablePull, isScanning, pullArmed) {
+                if (!enablePull || isScanning || !pullAtThreshold || !pullArmed) {
+                    holdSeconds = 0
+                    return@LaunchedEffect
+                }
+                // [nbx v62] 下拉触发时间改为 1 秒（500ms × 2 步进），超出 1 秒才触发扫描
+                for (left in 2 downTo 1) {
+                    holdSeconds = left
+                    delay(500)
+                }
+                if (pullAtThreshold && !isScanning && pullArmed && enablePull) {
+                    pullArmed = false
+                    LocalScanState.requests.tryEmit(Unit)
+                }
+                holdSeconds = 0
+            }
+
             // 跨页定位：从别的分类切过来后，自动滚动到正在播放的歌（+1 因为有 header item）
             LaunchedEffect(pendingLocateSongId, page) {
                 val target = pendingLocateSongId
@@ -257,14 +294,8 @@ fun SongsPagerScreen(
 
             Box(modifier = Modifier.fillMaxSize()) {
                 ScrollToTopManager(navController, lazyListState)
-                PullToRefreshBox(
-                    isRefreshing = isScanning,
-                    onRefresh = {
-                        // 下拉触发本地媒体扫描（不受冷却限制），扫描中状态由 LocalScanState 驱动
-                        LocalScanState.requests.tryEmit(Unit)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
+                // [nbx v53] 仅媒体库页启用下拉；下拉到位后需保持 3 秒才触发扫描
+                val listContent: @Composable () -> Unit = {
                 LazyColumn(
                     state = lazyListState,
                     contentPadding = LocalPlayerAwareWindowInsets.current
@@ -371,6 +402,8 @@ fun SongsPagerScreen(
                                 },
                                 swipeEnabled = swipeEnabled,
                                 showBitrate = showBitrate,
+                                // [nbx v53] 最近播放页：在线歌曲副标题追加音源
+                                showSource = pageFilter == SongFilter.RECENT,
                                 thumbnailSize = thumbnailSize,
                                 onPlay = {
                                     playerConnection.playQueue(
@@ -390,8 +423,44 @@ fun SongsPagerScreen(
                         }
                     }
                 }
-                } // PullToRefreshBox
+                } // listContent lambda
+                if (enablePull) {
+                    PullToRefreshBox(
+                        state = pullState,
+                        isRefreshing = isScanning,
+                        onRefresh = {
+                            // [nbx v53] 由上面的 3 秒倒计时触发扫描；快速下拉松手不触发
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        listContent()
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        listContent()
+                    }
+                }
                 LazyColumnScrollbar(state = lazyListState)
+
+                // [nbx v53] 下拉保持倒计时提示：距到位后还需保持的秒数
+                if (holdSeconds > 0 && enablePull) {
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                        shadowElevation = 4.dp,
+                    ) {
+                        Text(
+                            // [nbx v62] holdSeconds 2/1 对应剩余 1.0/0.5 秒
+                            text = stringResource(R.string.pull_to_scan_hint, "%.1f".format(holdSeconds * 0.5f)),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
 
                 // "扫描中"文字提示：屏幕顶部居中显示，松开即开始扫描时可见
                 if (isScanning && pageFilter == SongFilter.LIBRARY) {

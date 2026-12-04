@@ -16,9 +16,11 @@ import com.dd3boh.outertune.constants.FloatingLyricsHideInPlayerKey
 import com.dd3boh.outertune.constants.FloatingLyricsHideTranslationKey
 import com.dd3boh.outertune.constants.FloatingLyricsLeftAlignKey
 import com.dd3boh.outertune.constants.FloatingLyricsShowNextLineKey
+import com.dd3boh.outertune.constants.FloatingLyricsScrollAnimKey
 import com.dd3boh.outertune.constants.FloatingLyricsWidthDpKey
 import com.dd3boh.outertune.constants.FloatingLyricsXPercentKey
 import com.dd3boh.outertune.constants.FloatingLyricsYPxKey
+import com.dd3boh.outertune.lyrics.LyricPreviewOffset
 import com.dd3boh.outertune.lyrics.LyricsHelper
 import com.dd3boh.outertune.lyrics.OverlayLyricLine
 import com.dd3boh.outertune.lyrics.buildOverlayLyrics
@@ -110,7 +112,10 @@ class FloatingOverlayController(
                 if (p != null && p[FloatingLyricsEnabledKey] == true) {
                     // 窗口被系统静默移除（长时间后台、内存回收、锁屏切换）后自动重新挂载
                     if (!lyricsView.isShowing()) updateVisibility()
-                    if (lyricsView.isShowing()) lyricsView.setPosition(player.currentPosition)
+                    // [nbx v55] 悬浮歌词实时跟随偏差预览
+                    if (lyricsView.isShowing()) {
+                        lyricsView.setPosition(LyricPreviewOffset.apply(player.currentPosition))
+                    }
                 }
                 delay(200)
             }
@@ -161,7 +166,8 @@ class FloatingOverlayController(
         val bgAlpha = preferences[FloatingLyricsBackgroundAlphaKey] ?: 51
         val styleKey = "$fontSize|$color|$bgAlpha|$widthDp|$xPercent|$yPx|" +
             "${preferences[FloatingLyricsLeftAlignKey]}|" +
-            "${preferences[FloatingLyricsHideTranslationKey]}|${preferences[FloatingLyricsShowNextLineKey]}"
+            "${preferences[FloatingLyricsHideTranslationKey]}|${preferences[FloatingLyricsShowNextLineKey]}|" +
+            "${preferences[FloatingLyricsScrollAnimKey]}"
         if (styleKey == lastRenderedStyleKey) return
         lastRenderedStyleKey = styleKey
         lyricsView.setStyle(
@@ -176,6 +182,7 @@ class FloatingOverlayController(
                 widthDp = widthDp,
                 xPercent = xPercent,
                 yPx = yPx,
+                scrollAnim = preferences[FloatingLyricsScrollAnimKey] == true,
             )
         )
     }
@@ -218,7 +225,7 @@ class FloatingOverlayController(
             if (lyricsMediaId != metadata.id) return@launch
             lyricsLines = buildOverlayLyrics(lyrics)
             lyricsView.setLines(lyricsLines)
-            lyricsView.setPosition(player.currentPosition)
+            lyricsView.setPosition(LyricPreviewOffset.apply(player.currentPosition))
         }
     }
 

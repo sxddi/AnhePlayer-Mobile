@@ -88,7 +88,8 @@ fun LxMusicInfo.toMediaMetadata() = MediaMetadata(
     sourceData = lxJson.encodeToString(this),
 )
 
-private fun String?.toDurationSeconds(): Int {
+// [nbx v65] 由 private 改为 internal，供 WebDAV 歌单备份映射复用
+internal fun String?.toDurationSeconds(): Int {
     val parts = this?.split(':')?.mapNotNull(String::toIntOrNull).orEmpty()
     return when (parts.size) {
         2 -> parts[0] * 60 + parts[1]

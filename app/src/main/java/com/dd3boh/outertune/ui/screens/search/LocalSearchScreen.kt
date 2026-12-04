@@ -189,7 +189,8 @@ fun LocalSearchScreen(
                                         .map { it.toMediaMetadata() }
                                     playerConnection.playQueue(
                                         ListQueue(
-                                            title = "${context.getString(R.string.queue_searched_songs_ot)} $query",
+                                            // [nbx v56] 固定队列名，避免不同搜索词各建一个队列堆积
+                                            title = context.getString(R.string.queue_searched_songs_ot),
                                             items = songs,
                                             startIndex = songs.indexOfFirst { it.id == item.id }
                                         ))

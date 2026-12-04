@@ -1,0 +1,777 @@
+package com.dd3boh.outertune.backup
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import com.dd3boh.outertune.constants.PlaylistFilter
+import com.dd3boh.outertune.constants.PlaylistSortType
+import com.dd3boh.outertune.constants.RadioFavoriteStationsKey
+import com.dd3boh.outertune.constants.RadioFavoritesKey
+import com.dd3boh.outertune.constants.WebDavAutoSyncKey
+import com.dd3boh.outertune.constants.WebDavUrlKey
+import com.dd3boh.outertune.constants.WebDavUsernameKey
+import com.dd3boh.outertune.db.MusicDatabase
+import com.dd3boh.outertune.db.entities.PlaylistEntity
+import com.dd3boh.outertune.db.entities.PlaylistSongMap
+import com.dd3boh.outertune.db.entities.Song
+import com.dd3boh.outertune.models.MediaMetadata
+import com.dd3boh.outertune.radio.RadioFavorites
+import com.dd3boh.outertune.radio.RadioStation
+import com.dd3boh.outertune.source.SourceCapabilities
+import com.dd3boh.outertune.utils.AppLogManager
+import com.dd3boh.outertune.utils.dataStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
+import java.time.LocalDateTime
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+
+enum class RestoreMode {
+    APPEND,
+    OVERWRITE,
+}
+
+enum class WebDavSyncPhase {
+    IDLE,
+    SYNCING,
+    SUCCESS,
+    ERROR,
+}
+
+data class WebDavSyncStatus(
+    val phase: WebDavSyncPhase = WebDavSyncPhase.IDLE,
+    val lastSyncAt: Long? = null,
+    val lastDirection: SyncDirection? = null,
+    val error: String? = null,
+)
+
+data class SyncSummary(
+    val direction: SyncDirection,
+    val sheetsCount: Int,
+    val songsCount: Int,
+)
+
+@Singleton
+class WebDavSyncManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val database: MusicDatabase,
+) {
+    private val credentialStore = WebDavCredentialStore(context)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncMutex = Mutex()
+    private val started = AtomicBoolean(false)
+    private val applyingRemoteSync = AtomicBoolean(false)
+    private val lastForegroundSyncAt = AtomicLong(0L)
+    private var observerJob: Job? = null
+
+    private val _status = MutableStateFlow(
+        credentialStore.readSyncMeta().let { meta ->
+            WebDavSyncStatus(
+                phase = WebDavSyncPhase.IDLE,
+                lastSyncAt = meta?.lastSyncAt,
+                lastDirection = meta?.lastDirection,
+            )
+        },
+    )
+    val status: StateFlow<WebDavSyncStatus> = _status.asStateFlow()
+
+    fun readPassword(): String = credentialStore.readPassword()
+
+    fun savePassword(password: String) {
+        credentialStore.writePassword(password)
+    }
+
+    fun start() {
+        if (!started.compareAndSet(false, true)) return
+        scope.launch {
+            context.dataStore.data
+                .map { it[WebDavAutoSyncKey] ?: false }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    observerJob?.cancel()
+                    observerJob = null
+                    if (enabled) {
+                        observerJob = launchAutoSyncObserver()
+                    }
+                }
+        }
+    }
+
+    fun onAppForeground() {
+        if (!started.get()) return
+        scope.launch {
+            val prefs = context.dataStore.data.first()
+            if (prefs[WebDavAutoSyncKey] != true) return@launch
+            if (readCredentials(prefs) == null) return@launch
+            val now = System.currentTimeMillis()
+            if (now - lastForegroundSyncAt.get() < FOREGROUND_THROTTLE_MS) return@launch
+            lastForegroundSyncAt.set(now)
+            syncNow()
+        }
+    }
+
+    suspend fun testConnection(
+        url: String,
+        username: String,
+        password: String,
+    ): Result<Unit> = runCatching {
+        val creds = validateCredentials(url, username, password)
+        val ok = WebDavClient.testConnection(creds.url, creds.username, creds.password)
+        check(ok) { "WebDAV 连接失败，请检查地址与账号权限" }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun backupToWebDav(): Result<SyncSummary> = syncMutex.withLock {
+        runCatching {
+            val prefs = context.dataStore.data.first()
+            val creds = readCredentials(prefs) ?: error("请先完整填写 WebDAV 地址、账号和密码")
+            val localData = buildLocalBackupData()
+            val remoteSheets = runCatching {
+                WebDavClient.getFile(creds.url, creds.username, creds.password)
+                    ?.let { PlaylistBackupMapper.parseBackupJson(it).musicSheets }
+            }.getOrNull()
+            val uploadSheets = if (remoteSheets != null) {
+                PlaylistBackupMapper.preparePushSheets(localData.musicSheets, remoteSheets)
+            } else {
+                localData.musicSheets
+            }
+            val uploadData = localData.copy(musicSheets = uploadSheets)
+            val encoded = PlaylistBackupMapper.encodeBackupJson(uploadData)
+            WebDavClient.putFile(creds.url, creds.username, creds.password, encoded)
+
+            val now = System.currentTimeMillis()
+            val hash = PlaylistBackupMapper.computeSyncSheetsHash(localData.musicSheets)
+            credentialStore.writeSyncMeta(
+                WebDavSyncMeta(
+                    serverKey = computeServerKey(creds.url, creds.username),
+                    lastSyncHash = hash,
+                    lastSyncAt = now,
+                    lastDirection = SyncDirection.PUSH,
+                ),
+            )
+            _status.value = WebDavSyncStatus(
+                phase = WebDavSyncPhase.SUCCESS,
+                lastSyncAt = now,
+                lastDirection = SyncDirection.PUSH,
+            )
+            SyncSummary(
+                direction = SyncDirection.PUSH,
+                sheetsCount = uploadData.musicSheets.size,
+                songsCount = uploadData.musicSheets.sumOf { it.musicList.size },
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            AppLogManager.w(TAG, "WebDAV 手动备份失败: ${err.message}")
+        }
+    }
+
+    suspend fun restoreFromWebDav(mode: RestoreMode): Result<SyncSummary> = syncMutex.withLock {
+        runCatching {
+            val prefs = context.dataStore.data.first()
+            val creds = readCredentials(prefs) ?: error("请先完整填写 WebDAV 地址、账号和密码")
+            val raw = WebDavClient.getFile(creds.url, creds.username, creds.password)
+                ?: error("远程备份文件不存在")
+            val remoteData = PlaylistBackupMapper.parseBackupJson(raw)
+            applyBackupSheets(remoteData.musicSheets, mode)
+
+            val latestLocal = buildLocalBackupData()
+            val now = System.currentTimeMillis()
+            val direction = if (mode == RestoreMode.OVERWRITE) SyncDirection.PULL else SyncDirection.MERGE
+            credentialStore.writeSyncMeta(
+                WebDavSyncMeta(
+                    serverKey = computeServerKey(creds.url, creds.username),
+                    lastSyncHash = PlaylistBackupMapper.computeSyncSheetsHash(latestLocal.musicSheets),
+                    lastSyncAt = now,
+                    lastDirection = direction,
+                ),
+            )
+            _status.value = WebDavSyncStatus(
+                phase = WebDavSyncPhase.SUCCESS,
+                lastSyncAt = now,
+                lastDirection = direction,
+            )
+            SyncSummary(
+                direction = direction,
+                sheetsCount = remoteData.musicSheets.size,
+                songsCount = remoteData.musicSheets.sumOf { it.musicList.size },
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            AppLogManager.w(TAG, "WebDAV 恢复失败: ${err.message}")
+        }
+    }
+
+    suspend fun syncNow(): Result<SyncSummary> = syncMutex.withLock {
+        val prevStatus = _status.value
+        _status.value = prevStatus.copy(phase = WebDavSyncPhase.SYNCING, error = null)
+
+        val result = runCatching {
+            val prefs = context.dataStore.data.first()
+            val creds = readCredentials(prefs) ?: error("请先完整填写 WebDAV 地址、账号和密码")
+            val serverKey = computeServerKey(creds.url, creds.username)
+            val prevMeta = credentialStore.readSyncMeta()
+            val baseHash = prevMeta?.takeIf { it.serverKey == serverKey }?.lastSyncHash
+
+            val localData = buildLocalBackupData()
+            val localSyncHash = PlaylistBackupMapper.computeSyncSheetsHash(localData.musicSheets)
+            val raw = WebDavClient.getFile(creds.url, creds.username, creds.password)
+
+            val finalSheets: List<BackupSheet>
+            val finalHash: String
+            val direction: SyncDirection
+
+            if (raw == null) {
+                WebDavClient.putFile(
+                    creds.url,
+                    creds.username,
+                    creds.password,
+                    PlaylistBackupMapper.encodeBackupJson(localData),
+                )
+                finalSheets = localData.musicSheets
+                finalHash = localSyncHash
+                direction = SyncDirection.PUSH
+            } else {
+                val remoteData = PlaylistBackupMapper.parseBackupJson(raw)
+                val remoteSyncHash = PlaylistBackupMapper.computeSyncSheetsHash(remoteData.musicSheets)
+
+                when {
+                    localSyncHash == remoteSyncHash -> {
+                        finalSheets = remoteData.musicSheets
+                        finalHash = localSyncHash
+                        direction = SyncDirection.NOOP
+                    }
+
+                    baseHash != null && localSyncHash == baseHash -> {
+                        applyBackupSheets(remoteData.musicSheets, RestoreMode.OVERWRITE)
+                        val latestLocal = buildLocalBackupData()
+                        finalSheets = remoteData.musicSheets
+                        finalHash = PlaylistBackupMapper.computeSyncSheetsHash(latestLocal.musicSheets)
+                        direction = SyncDirection.PULL
+                    }
+
+                    baseHash != null && remoteSyncHash == baseHash -> {
+                        val pushSheets = PlaylistBackupMapper.preparePushSheets(
+                            localData.musicSheets,
+                            remoteData.musicSheets,
+                        )
+                        WebDavClient.putFile(
+                            creds.url,
+                            creds.username,
+                            creds.password,
+                            PlaylistBackupMapper.encodeBackupJson(
+                                BackupData(createdAt = System.currentTimeMillis(), musicSheets = pushSheets),
+                            ),
+                        )
+                        finalSheets = pushSheets
+                        finalHash = localSyncHash
+                        direction = SyncDirection.PUSH
+                    }
+
+                    baseHash == null && isLocalSyncDataEmpty(localData.musicSheets) -> {
+                        applyBackupSheets(remoteData.musicSheets, RestoreMode.OVERWRITE)
+                        val latestLocal = buildLocalBackupData()
+                        finalSheets = remoteData.musicSheets
+                        finalHash = PlaylistBackupMapper.computeSyncSheetsHash(latestLocal.musicSheets)
+                        direction = SyncDirection.PULL
+                    }
+
+                    else -> {
+                        val mergedSheets = PlaylistBackupMapper.mergeBackupSheets(
+                            localData.musicSheets,
+                            remoteData.musicSheets,
+                        )
+                        val mergedSyncHash = PlaylistBackupMapper.computeSyncSheetsHash(mergedSheets)
+                        if (mergedSyncHash != localSyncHash) {
+                            applyBackupSheets(mergedSheets, RestoreMode.OVERWRITE)
+                        }
+                        val mergedRawHash = PlaylistBackupMapper.computeSheetsHash(mergedSheets)
+                        val remoteRawHash = PlaylistBackupMapper.computeSheetsHash(remoteData.musicSheets)
+                        if (mergedRawHash != remoteRawHash) {
+                            WebDavClient.putFile(
+                                creds.url,
+                                creds.username,
+                                creds.password,
+                                PlaylistBackupMapper.encodeBackupJson(
+                                    BackupData(createdAt = System.currentTimeMillis(), musicSheets = mergedSheets),
+                                ),
+                            )
+                        }
+                        val latestLocal = if (mergedSyncHash != localSyncHash) {
+                            buildLocalBackupData()
+                        } else {
+                            localData
+                        }
+                        finalSheets = mergedSheets
+                        finalHash = PlaylistBackupMapper.computeSyncSheetsHash(latestLocal.musicSheets)
+                        direction = SyncDirection.MERGE
+                    }
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            credentialStore.writeSyncMeta(
+                WebDavSyncMeta(
+                    serverKey = serverKey,
+                    lastSyncHash = finalHash,
+                    lastSyncAt = now,
+                    lastDirection = direction,
+                ),
+            )
+            _status.value = WebDavSyncStatus(
+                phase = WebDavSyncPhase.SUCCESS,
+                lastSyncAt = now,
+                lastDirection = direction,
+            )
+            SyncSummary(
+                direction = direction,
+                sheetsCount = finalSheets.size,
+                songsCount = finalSheets.sumOf { it.musicList.size },
+            )
+        }
+
+        result.onFailure { err ->
+            if (err is CancellationException) throw err
+            val message = err.message ?: "同步失败"
+            AppLogManager.w(TAG, "WebDAV 同步失败: $message")
+            _status.value = prevStatus.copy(
+                phase = WebDavSyncPhase.ERROR,
+                error = message,
+            )
+        }
+        result
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun launchAutoSyncObserver(): Job = scope.launch {
+        if (readCredentials(context.dataStore.data.first()) != null) {
+            syncNow()
+        }
+
+        combine(
+            database.playlists(PlaylistFilter.LIBRARY, PlaylistSortType.CREATE_DATE, false, 2),
+            database.playlistSongMapSignatures(),
+            database.likedSongsByCreateDateAsc(),
+            context.dataStore.data.map { it[RadioFavoritesKey] ?: emptySet() }.distinctUntilChanged(),
+        ) { _, _, _, _ -> Unit }
+            // 跳过首次订阅回放，仅在后续本地歌单/收藏发生实际变化时防抖同步
+            .drop(1)
+            .debounce(AUTO_SYNC_DEBOUNCE_MS)
+            .collect {
+                if (applyingRemoteSync.get()) return@collect
+                val prefs = context.dataStore.data.first()
+                if (prefs[WebDavAutoSyncKey] != true) return@collect
+                if (readCredentials(prefs) == null) return@collect
+                syncNow()
+            }
+    }
+
+    private suspend fun buildLocalBackupData(): BackupData {
+        val sheets = mutableListOf<BackupSheet>()
+
+        val likedSongs = database.likedSongsByCreateDateAsc().first()
+            .mapNotNull(PlaylistBackupMapper::songToBackupJson)
+        sheets.add(
+            BackupSheet(
+                id = PlaylistBackupMapper.DEFAULT_FAVORITE_SHEET_ID,
+                title = "默认收藏",
+                musicList = likedSongs,
+            ),
+        )
+
+        val prefs = context.dataStore.data.first()
+        val radioUuids = prefs[RadioFavoritesKey] ?: emptySet()
+        if (radioUuids.isNotEmpty()) {
+            val radioStations = RadioFavorites.restore(radioUuids, prefs[RadioFavoriteStationsKey])
+                .mapNotNull(PlaylistBackupMapper::radioStationToBackupJson)
+            if (radioStations.isNotEmpty()) {
+                sheets.add(
+                    BackupSheet(
+                        id = PlaylistBackupMapper.RADIO_FAVORITE_SHEET_ID,
+                        title = "电台收藏",
+                        musicList = radioStations,
+                    ),
+                )
+            }
+        }
+
+        val playlists = database.playlists(PlaylistFilter.LIBRARY, PlaylistSortType.CREATE_DATE, false, 2)
+            .first()
+            .filter {
+                it.id != PlaylistEntity.LIKED_PLAYLIST_ID &&
+                    it.id != PlaylistEntity.DOWNLOADED_PLAYLIST_ID &&
+                    it.id != PlaylistBackupMapper.DEFAULT_FAVORITE_SHEET_ID
+            }
+
+        for (playlist in playlists) {
+            val songs = database.playlistSongs(playlist.id).first()
+                .mapNotNull { PlaylistBackupMapper.songToBackupJson(it.song) }
+            sheets.add(
+                BackupSheet(
+                    id = playlist.id,
+                    title = playlist.playlist.name,
+                    musicList = songs,
+                ),
+            )
+        }
+
+        return BackupData(
+            version = 1,
+            createdAt = System.currentTimeMillis(),
+            musicSheets = sheets,
+        )
+    }
+
+    private suspend fun applyBackupSheets(sheets: List<BackupSheet>, mode: RestoreMode) {
+        applyingRemoteSync.set(true)
+        try {
+            // [nbx v67] 当前设备已扫描的本地歌曲索引（localPath -> Song）。
+            // 本地歌曲的 Room id 是随机的，恢复时按 localPath 匹配到真实 id 后再写入喜欢/歌单。
+            val localSongIndex = buildMap {
+                database.allLocalSongs().forEach { song ->
+                    song.song.localPath?.takeIf { it.isNotBlank() }?.let { put(it, song) }
+                }
+            }
+            val favoriteSheet = sheets.firstOrNull { it.id == PlaylistBackupMapper.DEFAULT_FAVORITE_SHEET_ID }
+            val radioSheet = sheets.firstOrNull { it.id == PlaylistBackupMapper.RADIO_FAVORITE_SHEET_ID }
+            val userSheets = sheets.filter {
+                it.id != PlaylistBackupMapper.DEFAULT_FAVORITE_SHEET_ID &&
+                    it.id != PlaylistBackupMapper.RADIO_FAVORITE_SHEET_ID &&
+                    it.id != PlaylistEntity.LIKED_PLAYLIST_ID &&
+                    it.id != PlaylistEntity.DOWNLOADED_PLAYLIST_ID
+            }.filter { sheet ->
+                // [nbx v67] 纯本地歌曲歌单也算有效（isAndroidSupportedItem 已包含本地歌曲），
+                // 仅过滤掉完全由无法识别的异构条目构成的空壳歌单
+                sheet.musicList.isEmpty() ||
+                    sheet.musicList.any { PlaylistBackupMapper.isAndroidSupportedItem(sheet.id, it) }
+            }
+
+            val existingLiked = database.likedSongsByCreateDateAsc().first()
+            val existingPlaylists = database.playlists(
+                PlaylistFilter.LIBRARY,
+                PlaylistSortType.CREATE_DATE,
+                false,
+                2,
+            ).first()
+            val existingPlaylistSongs = buildMap {
+                for (playlist in existingPlaylists) {
+                    put(playlist.id, database.playlistSongs(playlist.id).first())
+                }
+                for (sheet in userSheets) {
+                    if (!containsKey(sheet.id)) {
+                        put(sheet.id, database.playlistSongs(sheet.id).first())
+                    }
+                }
+            }
+
+            database.withTransaction {
+                if (favoriteSheet != null || mode == RestoreMode.OVERWRITE) {
+                    val favoriteItems = favoriteSheet?.musicList.orEmpty()
+                    val baseLikedTime = LocalDateTime.now().minusSeconds(favoriteItems.size.toLong())
+                    val targetLikedIds = HashSet<String>()
+
+                    favoriteItems.forEachIndexed { idx, item ->
+                        val orderedTime = if (mode == RestoreMode.OVERWRITE) {
+                            baseLikedTime.plusSeconds(idx.toLong())
+                        } else {
+                            null
+                        }
+                        val songId = resolveBackupItemSongId(
+                            item,
+                            localSongIndex,
+                            markLiked = true,
+                            likedDateOverride = orderedTime,
+                        )
+                        if (songId != null) targetLikedIds.add(songId)
+                    }
+
+                    if (mode == RestoreMode.OVERWRITE) {
+                        existingLiked.forEach { song ->
+                            // [nbx v67] 仅清理在线音源且已不在备份中的喜欢；本地歌曲不动，
+                            // 避免误删本机音频文件的收藏状态
+                            if (!song.song.isLocal &&
+                                SourceCapabilities.isLx(song.song.source) &&
+                                song.id !in targetLikedIds
+                            ) {
+                                database.removeLike(song.id)
+                            }
+                        }
+                    }
+                }
+
+                if (mode == RestoreMode.OVERWRITE) {
+                    val incomingIds = userSheets.mapTo(HashSet()) { it.id }
+
+                    for (existing in existingPlaylists) {
+                        if (existing.id !in incomingIds) {
+                            val currentSongs = existingPlaylistSongs[existing.id].orEmpty()
+                            val hasProtectedSongs = currentSongs.any {
+                                it.song.song.isLocal || !SourceCapabilities.isLx(it.song.song.source)
+                            }
+                            if (!hasProtectedSongs) {
+                                database.delete(existing.playlist)
+                            } else {
+                                currentSongs.forEach { ps ->
+                                    if (!ps.song.song.isLocal && SourceCapabilities.isLx(ps.song.song.source)) {
+                                        database.delete(ps.map)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (sheet in userSheets) {
+                    // [nbx v67] 解析为当前库的 songId：本地歌曲按 localPath 匹配，在线歌曲 upsert
+                    val incomingSongIds = sheet.musicList.mapNotNull { item ->
+                        resolveBackupItemSongId(
+                            item,
+                            localSongIndex,
+                            markLiked = false,
+                            likedDateOverride = null,
+                        )
+                    }
+                    if (mode == RestoreMode.OVERWRITE) {
+                        val existingEntity = database.playlistEntity(sheet.id)
+                        val preservedTail = if (existingEntity != null) {
+                            val currentSongs = existingPlaylistSongs[sheet.id].orEmpty()
+                            // [nbx v67] 受保护歌曲 = 本机本地/非Lx 且不在本次备份恢复列表里的条目。
+                            // 若本地歌曲已由备份提供，则删掉旧 map，避免与恢复出的新 map 重复。
+                            val incomingIdSet = incomingSongIds.toHashSet()
+                            val protectedSongs = currentSongs.filter {
+                                (it.song.song.isLocal || !SourceCapabilities.isLx(it.song.song.source)) &&
+                                    it.song.id !in incomingIdSet
+                            }
+                            currentSongs.forEach { ps ->
+                                val replacedByBackup = ps.song.id in incomingIdSet
+                                if (!ps.song.song.isLocal && SourceCapabilities.isLx(ps.song.song.source)) {
+                                    database.delete(ps.map)
+                                } else if (replacedByBackup) {
+                                    database.delete(ps.map)
+                                }
+                            }
+                            if (existingEntity.name != sheet.title) {
+                                database.update(existingEntity.copy(name = sheet.title))
+                            }
+                            protectedSongs.map { it.map }
+                        } else {
+                            database.insert(
+                                PlaylistEntity(
+                                    id = sheet.id,
+                                    name = sheet.title,
+                                    isEditable = true,
+                                    isLocal = true,
+                                    bookmarkedAt = LocalDateTime.now(),
+                                ),
+                            )
+                            emptyList()
+                        }
+
+                        var pos = 0
+                        val seenIds = HashSet<String>()
+                        for (songId in incomingSongIds) {
+                            if (!seenIds.add(songId)) continue
+                            database.insert(
+                                PlaylistSongMap(
+                                    songId = songId,
+                                    playlistId = sheet.id,
+                                    position = pos++,
+                                ),
+                            )
+                        }
+                        for (protectedMap in preservedTail) {
+                            if (seenIds.add(protectedMap.songId)) {
+                                database.update(protectedMap.copy(position = pos++))
+                            }
+                        }
+                    } else {
+                        val targetPlaylistId = sheet.id.takeIf { database.playlistEntity(it) != null }
+                            ?: PlaylistEntity.generatePlaylistId().also { newId ->
+                                database.insert(
+                                    PlaylistEntity(
+                                        id = newId,
+                                        name = sheet.title,
+                                        isEditable = true,
+                                        isLocal = true,
+                                        bookmarkedAt = LocalDateTime.now(),
+                                    ),
+                                )
+                            }
+                        val existingIds = existingPlaylistSongs[targetPlaylistId].orEmpty()
+                            .mapTo(HashSet()) { it.song.id }
+                        var pos = database.nextPlaylistPosition(targetPlaylistId)
+                        for (songId in incomingSongIds) {
+                            if (existingIds.add(songId)) {
+                                database.insert(
+                                    PlaylistSongMap(
+                                        songId = songId,
+                                        playlistId = targetPlaylistId,
+                                        position = pos++,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (radioSheet != null) {
+                val incomingStations = radioSheet.musicList
+                    .mapNotNull(PlaylistBackupMapper::backupJsonToRadioStation)
+                applyRadioFavorites(incomingStations, mode)
+            } else if (mode == RestoreMode.OVERWRITE) {
+                applyRadioFavorites(emptyList(), mode)
+            }
+        } finally {
+            applyingRemoteSync.set(false)
+        }
+    }
+
+    /**
+     * [nbx v67] 把备份条目解析为当前设备曲库中的 songId。
+     * - 本地歌曲：按 localPath（或标题+歌手兜底）匹配当前设备已扫描到的本地歌曲，返回它的真实 id；
+     *   本地文件不在本机则跳过（无法凭空恢复一个没有音频文件的本地歌曲）。
+     * - 在线歌曲：沿用 upsertOnlineSong 写入，返回 metadata.id。
+     */
+    private fun resolveBackupItemSongId(
+        item: JsonObject,
+        localSongIndex: Map<String, Song>,
+        markLiked: Boolean,
+        likedDateOverride: LocalDateTime?,
+    ): String? {
+        val localPath = PlaylistBackupMapper.jsonItemToLocalPath(item)
+        if (localPath != null) {
+            val matched = localSongIndex[localPath] ?: findLocalSongByMeta(item, localSongIndex)
+                ?: return null
+            if (markLiked && !matched.song.liked) {
+                database.update(
+                    matched.song.copy(
+                        liked = true,
+                        likedDate = likedDateOverride ?: LocalDateTime.now(),
+                    ),
+                )
+            }
+            return matched.id
+        }
+        val metadata = PlaylistBackupMapper.jsonItemToMediaMetadata(item) ?: return null
+        upsertOnlineSong(metadata, markLiked = markLiked, likedDateOverride = likedDateOverride)
+        return metadata.id
+    }
+
+    /** [nbx v67] localPath 变化时按标题(+歌手)兜底匹配当前设备的本地歌曲 */
+    private fun findLocalSongByMeta(item: JsonObject, localSongIndex: Map<String, Song>): Song? {
+        val title = PlaylistBackupMapper.jsonItemLocalTitle(item)
+        if (title.isBlank()) return null
+        val artist = PlaylistBackupMapper.jsonItemLocalArtist(item)
+        return localSongIndex.values.firstOrNull { song ->
+            song.song.title.equals(title, ignoreCase = true) &&
+                (artist.isBlank() || song.artists.any { it.name.equals(artist, ignoreCase = true) })
+        }
+    }
+
+    private fun upsertOnlineSong(
+        metadata: MediaMetadata,
+        markLiked: Boolean,
+        likedDateOverride: LocalDateTime? = null,
+    ) {
+        val existing = database.songEntityById(metadata.id)
+        if (existing == null) {
+            val now = LocalDateTime.now()
+            database.insert(metadata) { entity ->
+                entity.copy(
+                    liked = markLiked,
+                    likedDate = if (markLiked) (likedDateOverride ?: now) else null,
+                    inLibrary = now,
+                )
+            }
+            return
+        }
+
+        val now = LocalDateTime.now()
+        val updated = existing.copy(
+            source = existing.source ?: metadata.source,
+            sourceId = existing.sourceId ?: metadata.sourceId,
+            sourceData = metadata.sourceData ?: existing.sourceData,
+            thumbnailUrl = existing.thumbnailUrl ?: metadata.thumbnailUrl,
+            liked = if (markLiked) true else existing.liked,
+            likedDate = if (markLiked) (likedDateOverride ?: existing.likedDate ?: now) else existing.likedDate,
+            inLibrary = existing.inLibrary ?: now,
+        )
+        if (updated != existing) {
+            database.update(updated)
+        }
+    }
+
+    private suspend fun applyRadioFavorites(incoming: List<RadioStation>, mode: RestoreMode) {
+        context.dataStore.edit { prefs ->
+            val currentUuids = prefs[RadioFavoritesKey] ?: emptySet()
+            val currentStations = RadioFavorites.restore(currentUuids, prefs[RadioFavoriteStationsKey])
+            val mergedStations = if (mode == RestoreMode.OVERWRITE) {
+                incoming.distinctBy { it.stationUuid }
+            } else {
+                (currentStations + incoming).distinctBy { it.stationUuid }
+            }
+            val nextUuids = mergedStations.mapTo(LinkedHashSet()) { it.stationUuid }
+            prefs[RadioFavoritesKey] = nextUuids
+            prefs[RadioFavoriteStationsKey] = RadioFavorites.updateCache(
+                nextUuids,
+                prefs[RadioFavoriteStationsKey],
+                mergedStations,
+            )
+        }
+    }
+
+    private fun isLocalSyncDataEmpty(sheets: List<BackupSheet>): Boolean {
+        if (sheets.size > 1) return false
+        return sheets.sumOf { it.musicList.size } == 0
+    }
+
+    private data class WebDavCredentials(
+        val url: String,
+        val username: String,
+        val password: String,
+    )
+
+    private fun readCredentials(prefs: androidx.datastore.preferences.core.Preferences): WebDavCredentials? {
+        val url = prefs[WebDavUrlKey]?.trim().orEmpty()
+        val username = prefs[WebDavUsernameKey]?.trim().orEmpty()
+        val password = credentialStore.readPassword()
+        if (url.isBlank() || username.isBlank() || password.isEmpty()) return null
+        return WebDavCredentials(url, username, password)
+    }
+
+    private fun validateCredentials(url: String, username: String, password: String): WebDavCredentials {
+        val trimmedUrl = url.trim()
+        val trimmedUser = username.trim()
+        require(trimmedUrl.isNotEmpty() && trimmedUser.isNotEmpty() && password.isNotEmpty()) {
+            "WebDAV 地址、账号和密码不可为空"
+        }
+        return WebDavCredentials(trimmedUrl, trimmedUser, password)
+    }
+
+    private fun computeServerKey(url: String, username: String): String =
+        PlaylistBackupMapper.hashText("${url.trim().trimEnd('/')}\u0000${username.trim()}")
+
+    private companion object {
+        const val TAG = "WebDavSyncManager"
+        const val AUTO_SYNC_DEBOUNCE_MS = 3000L
+        const val FOREGROUND_THROTTLE_MS = 30_000L
+    }
+}

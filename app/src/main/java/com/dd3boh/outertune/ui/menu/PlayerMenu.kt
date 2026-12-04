@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -87,6 +88,8 @@ import com.dd3boh.outertune.constants.AudioOffloadKey
 import com.dd3boh.outertune.constants.LyricSourceModeKey
 import com.dd3boh.outertune.extensions.setOffloadEnabled
 import com.dd3boh.outertune.lyrics.LrcOffset
+import com.dd3boh.outertune.lyrics.LyricOffsetStore
+import com.dd3boh.outertune.lyrics.LyricPreviewOffset
 import com.dd3boh.outertune.lyrics.LyricSourceMode
 import com.dd3boh.outertune.models.MediaMetadata
 import com.dd3boh.outertune.ui.component.BigSeekBar
@@ -429,10 +432,19 @@ fun AdvancedDialog(
         }
         loadedText = loaded?.first
         loadedSource = loaded?.second
-        // 吸附到 100ms 步进，确保落在 ValueAdjuster 的取值列表内
-        val snapped = ((loaded?.first?.let { LrcOffset.read(it) } ?: 0) / 100).coerceIn(-50, 50) * 100
+        // [nbx v56] 偏差真相源改为 LyricOffsetStore（不再只依赖歌词文本里的 [offset:]），
+        // 这样在线歌曲/写文件失败时偏差也能保存并回显。旧数据（v51-v55 写入文件的 offset）自动迁移。
+        val stored = withContext(Dispatchers.IO) {
+            LyricOffsetStore.get(context, mediaMetadata.id)
+        }
+        val textOffset = loaded?.first?.let { LrcOffset.read(it) } ?: 0
+        val base = if (stored != 0) stored else textOffset
+        // 吸附到 100ms 步进，确保落在 ValueAdjuster 的取值列表内（范围 ±30 秒）
+        val snapped = (base / 100).coerceIn(-300, 300) * 100
         lyricOffsetMs = snapped
         initialOffsetMs = snapped
+        // 打开对话框时以已保存偏差为准，运行时增量清零
+        LyricPreviewOffset.deltaMs.value = 0
     }
 
     // [nbx v50] 变速在 Android 15 + 音频分流(offload)下会让音频 sink 停滞。
@@ -450,27 +462,39 @@ fun AdvancedDialog(
 
     /** [nbx v51] 把歌词偏差写回文件+数据库并立即重载显示。 */
     fun applyLyricOffset(targetMs: Int) {
-        val text = loadedText
-        if (text == null) {
-            Toast.makeText(context, "当前歌曲没有可调整的文字歌词", Toast.LENGTH_SHORT).show()
-            return
-        }
+        // [nbx v56] 偏差先落到 LyricOffsetStore（App 内显示真相源），不再因在线歌曲/写文件失败而丢失
         coroutineScope.launch(Dispatchers.IO) {
-            val song = database.song(mediaMetadata.id).first()?.song
-            val result = if (song != null) {
-                downloadUtil.applyLyricOffset(song, text, targetMs, loadedSource)
-            } else null
+            LyricOffsetStore.set(context, mediaMetadata.id, targetMs)
+            val text = loadedText
+            var result: Boolean? = null
+            if (text != null) {
+                val song = database.song(mediaMetadata.id).first()?.song
+                // 写文件仅供外部播放器识别；失败不影响 App 内偏差生效
+                result = if (song != null) {
+                    downloadUtil.applyLyricOffset(song, text, targetMs, loadedSource)
+                } else null
+            }
+            // [nbx v55] 目标偏差已写入；清掉在线歌词内存缓存，避免读到写入前的旧文本导致「失效」
+            playerConnection.service.lyricsHelper.clearCache(mediaMetadata.id)
             withContext(Dispatchers.Main) {
+                // [nbx v55] 清零运行时预览增量，避免与文件 offset 叠加成双倍偏移
+                LyricPreviewOffset.deltaMs.value = 0
                 // 重载：走来源偏好重新解析；覆盖歌词清掉，避免显示旧文本
                 playerConnection.reloadLyricsForSourceMode(sourceMode)
-                val msg = when (result) {
-                    null -> "歌词偏差已保存（当前无本地文件，仅存本机）"
-                    true -> "歌词时间偏差已写入歌曲文件"
-                    false -> "歌词偏差已保存，但文件写入失败（仅存本机）"
+                val msg = when {
+                    text == null -> "歌词偏差已保存（本机）"
+                    result == null -> "歌词偏差已保存（无本地文件，仅存本机）"
+                    result == true -> "歌词时间偏差已写入歌曲文件"
+                    else -> "歌词偏差已保存，但文件写入失败（仅存本机）"
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    // [nbx v55] 对话框关闭（含返回键/点外部）时清掉运行时预览增量，恢复文件原状
+    DisposableEffect(Unit) {
+        onDispose { LyricPreviewOffset.deltaMs.value = 0 }
     }
 
     AlertDialog(
@@ -515,8 +539,13 @@ fun AdvancedDialog(
                 ValueAdjuster(
                     icon = Icons.Rounded.Timelapse,
                     currentValue = lyricOffsetMs,
-                    values = (-50..50).map { it * 100 },
-                    onValueUpdate = { lyricOffsetMs = it },
+                    // [nbx v56] 允许范围从 ±5 秒扩大到 ±30 秒
+                    values = (-300..300).map { it * 100 },
+                    onValueUpdate = {
+                        lyricOffsetMs = it
+                        // [nbx v55] 实时预览：增量 = 目标 - 文件已有值；歌词立即前后移动
+                        LyricPreviewOffset.deltaMs.value = it - initialOffsetMs
+                    },
                     valueText = {
                         val seconds = it / 1000f
                         val num = if (seconds == seconds.toInt().toFloat()) seconds.toInt().toString() else seconds.toString()

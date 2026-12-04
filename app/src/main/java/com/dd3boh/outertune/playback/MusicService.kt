@@ -84,6 +84,7 @@ import com.dd3boh.outertune.constants.PersistentQueueKey
 import com.dd3boh.outertune.constants.PlaybackErrorDialogDismissedDayKey
 import com.dd3boh.outertune.constants.PlayerVolumeKey
 import com.dd3boh.outertune.constants.RepeatModeKey
+import com.dd3boh.outertune.constants.ShuffleModeKey
 import com.dd3boh.outertune.constants.SkipOnErrorKey
 import com.dd3boh.outertune.constants.SkipSilenceKey
 import com.dd3boh.outertune.constants.StopMusicOnTaskClearKey
@@ -387,6 +388,9 @@ class MusicService : MediaLibraryService(),
             .build()
 
         player.repeatMode = dataStore.get(RepeatModeKey, REPEAT_MODE_OFF)
+        // [nbx v68] 恢复全局随机偏好：随机是持久的播放模式，而不是只依附于某个队列对象的状态。
+        // 注意：此时队列尚未初始化，onShuffleModeEnabledChanged 回调里 q 为 null 会直接返回，无副作用。
+        player.shuffleModeEnabled = dataStore.get(ShuffleModeKey, false)
 
         scope.launch {
             val initialAccount = com.dd3boh.outertune.source.kugou.KugouConcept.accountState.value
@@ -587,6 +591,9 @@ class MusicService : MediaLibraryService(),
         queuePlaylistId = queue.playlistId
         var q: MultiQueueObject? = null
         val preloadItem = queue.preloadItem
+        // [nbx v68] 全局随机偏好驱动所有点歌入口：随机开启时，新队列也应打乱，
+        // 而不再只依赖各入口是否显式传了 startShuffled（媒体库点歌等入口没传，导致随机被清掉）。
+        val wantShuffle = queue.startShuffled || player.shuffleModeEnabled
         // do not use scope.launch ... it breaks randomly... why is this bug back???
         CoroutineScope(Dispatchers.Main).launch {
             Log.d(TAG, "playQueue: Resolving additional queue data...")
@@ -595,7 +602,7 @@ class MusicService : MediaLibraryService(),
                     q = queueBoard.value.addQueue(
                         queueTitle ?: "Radio\u2060temp",
                         listOf(preloadItem),
-                        shuffled = queue.startShuffled,
+                        shuffled = wantShuffle,
                         replace = replace,
                         continuationEndpoint = null // fulfilled later on after initial status
                     )
@@ -629,7 +636,7 @@ class MusicService : MediaLibraryService(),
                     val q = queueBoard.value.addQueue(
                         queueTitle ?: getString(R.string.queue),
                         items,
-                        shuffled = queue.startShuffled,
+                        shuffled = wantShuffle,
                         startIndex = if (initialStatus.mediaItemIndex > 0) initialStatus.mediaItemIndex else 0,
                         replace = replace || preloadItem != null,
                         continuationEndpoint = if (isRadio) items.takeLast(4).shuffled().first().id else conceptRadioId // yq?.getContinuationEndpoint()
@@ -1174,8 +1181,13 @@ class MusicService : MediaLibraryService(),
             val playRatio = metadataDurationMs?.let { playbackStats.totalPlayTimeMs.toFloat() / it }
                 ?: timelineDurationMs?.let { playbackStats.totalPlayTimeMs.toFloat() / it }
                 ?: 1f
-            Log.d(TAG, "Playback ratio: $playRatio Min threshold: $minPlaybackDur")
-            if (playRatio >= minPlaybackDur && !dataStore.get(PauseListenHistoryKey, false)) {
+            // [nbx v53] 在线试听片段通常很短，达不到默认 30% 阈值导致不进最近播放。
+            // 在线歌曲只要实际播放过（totalPlayTimeMs > 0）就记入最近播放；本地歌曲维持原阈值。
+            val isOnlineSong = mediaItem.metadata?.isLocal == false
+            val effectiveThreshold = if (isOnlineSong) 0f else minPlaybackDur
+            val hasPlayTime = playbackStats.totalPlayTimeMs > 0L
+            Log.d(TAG, "Playback ratio: $playRatio Min threshold: $effectiveThreshold online=$isOnlineSong")
+            if (playRatio >= effectiveThreshold && hasPlayTime && !dataStore.get(PauseListenHistoryKey, false)) {
                 database.query {
                     mediaItem.metadata?.let { insert(it) }
                     incrementPlayCount(mediaItem.mediaId)
@@ -1206,6 +1218,12 @@ class MusicService : MediaLibraryService(),
     }
 
     override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+        // [nbx v68] 持久化全局随机偏好，与 RepeatModeKey 对称
+        offloadScope.launch {
+            dataStore.edit { settings ->
+                settings[ShuffleModeKey] = shuffleModeEnabled
+            }
+        }
         val q = queueBoard.value.getCurrentQueue()
         player.setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(player.mediaItemCount))
         if (q == null || q.shuffled == shuffleModeEnabled) return

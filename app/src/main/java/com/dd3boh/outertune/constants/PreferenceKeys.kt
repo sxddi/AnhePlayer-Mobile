@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 
 /**
  * Appearance
@@ -27,6 +28,8 @@ val DefaultOpenTabKey = stringPreferencesKey("defaultOpenTab")
 val SlimNavBarKey = booleanPreferencesKey("slimNavBar")
 /** [nbx v42] 本地歌曲列表副标题尾部显示比特率 */
 val ShowBitrateKey = booleanPreferencesKey("showBitrate")
+/** [nbx v53] 媒体库页下拉更新本地媒体库开关（下拉持续 1 秒触发扫描） */
+val PullToScanLibraryKey = booleanPreferencesKey("pullToScanLibrary")
 val ShowKugouKey = booleanPreferencesKey("showKugou")
 val ShowNeteaseRecommendKey = booleanPreferencesKey("showNeteaseRecommend")
 val ShowRadioKey = booleanPreferencesKey("showRadio")
@@ -111,6 +114,8 @@ val PlayerVolumeKey = floatPreferencesKey("playerVolume")
 val EqualizerEnabledKey = booleanPreferencesKey("equalizerEnabled")
 val EqualizerPresetKey = stringPreferencesKey("equalizerPreset")
 val RepeatModeKey = intPreferencesKey("repeatMode")
+// [nbx v68] 随机播放作为全局持久偏好，与 RepeatModeKey 并列；不再只依附于队列对象
+val ShuffleModeKey = booleanPreferencesKey("shuffleMode")
 val LockQueueKey = booleanPreferencesKey("lockQueue")
 val minPlaybackDurKey = intPreferencesKey("minPlaybackDur")
 
@@ -129,6 +134,8 @@ val LyricFontSizeKey = intPreferencesKey("lyricFontSize")
 val LyricClickable = booleanPreferencesKey("lyricClickable")
 val LyricKaraokeEnable = booleanPreferencesKey("lyricKaraokeEnable")
 val LyricUpdateSpeed = stringPreferencesKey("lyricUpdateSpeed")
+/** [nbx v56] 每首歌的歌词时间偏差（毫秒），格式 "songId=ms;songId=ms"，与写文件相互独立 */
+val LyricOffsetMapKey = stringPreferencesKey("lyricOffsetMap")
 
 /**
  * 悬浮歌词（桌面悬浮窗歌词）
@@ -144,10 +151,8 @@ val FloatingLyricsLeftAlignKey = booleanPreferencesKey("floatingLyricsLeftAlign"
 val FloatingLyricsHideTranslationKey = booleanPreferencesKey("floatingLyricsHideTranslation")
 val FloatingLyricsHideInPlayerKey = booleanPreferencesKey("floatingLyricsHideInPlayer")
 val FloatingLyricsShowNextLineKey = booleanPreferencesKey("floatingLyricsShowNextLine")
-
-/**
- * 流体云胶囊（播放胶囊）
- */
+/** [nbx v54] 悬浮歌词显示方式：true=整行垂直滚动，false=原淡入淡出 */
+val FloatingLyricsScrollAnimKey = booleanPreferencesKey("floatingLyricsScrollAnim")
 
 
 /**
@@ -240,3 +245,11 @@ val AppUpdateLastAttemptKey = longPreferencesKey("appUpdateLastAttempt")
 val AppUpdateLastSuccessKey = longPreferencesKey("appUpdateLastSuccess")
 val AppUpdatePromptedVersionKey = stringPreferencesKey("appUpdatePromptedVersion")
 val AppUpdateViewedVersionKey = stringPreferencesKey("appUpdateViewedVersion")
+
+/**
+ * [nbx v65] WebDAV 备份与歌单同步
+ */
+val WebDavUrlKey = stringPreferencesKey("webdavUrl")
+val WebDavUsernameKey = stringPreferencesKey("webdavUsername")
+val WebDavAutoSyncKey = booleanPreferencesKey("webdavAutoSync")
+val WebDavResumeModeKey = stringPreferencesKey("webdavResumeMode")

@@ -1,6 +1,7 @@
 package com.dd3boh.outertune.ui.menu
 
 import android.content.Intent
+import android.os.Build
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -61,6 +62,7 @@ import com.dd3boh.outertune.models.toMediaMetadata
 import com.dd3boh.outertune.playback.queues.ListQueue
 import com.dd3boh.outertune.ui.component.button.IconButton
 import com.dd3boh.outertune.ui.component.items.ListItem
+import com.dd3boh.outertune.ui.overlay.MediaDeleteBus
 import com.dd3boh.outertune.ui.dialog.AddToPlaylistDialog
 import com.dd3boh.outertune.ui.dialog.AddToQueueDialog
 import com.dd3boh.outertune.ui.dialog.ArtistDialog
@@ -370,11 +372,48 @@ fun SongMenu(
                 title = "从存储中删除文件"
             ) {
                 onDismiss()
-                runCatching {
-                    java.io.File(song.song.localPath!!).delete()
+                val path = song.song.localPath!!
+                val targetSong = song.song
+                // 删除成功后删除数据库记录（不做路径黑名单：文件真删由系统保证）。
+                fun finishDelete(fileDeleted: Boolean, message: String) {
+                    coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        database.query { delete(targetSong) }
+                        withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                context, message, android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 }
-                database.query {
-                    delete(song.song)
+
+                // [nbx v62] 两条授权路径之①：MediaStore.createDeleteRequest 弹系统确认框，
+                // 由系统真正删除公共目录文件（无需 MANAGE_EXTERNAL_STORAGE）；
+                // 之②：已授予「所有文件访问」时直接 File.delete()。
+                // 两条都不可用（低版本/查不到 Uri）时退回旧的直删逻辑。
+                val uri = if (Build.VERSION.SDK_INT >= 30) downloadUtil.getMediaStoreUriForPath(path) else null
+                when {
+                    uri != null && !downloadUtil.hasAllFilesAccess() -> {
+                        MediaDeleteBus.request(uri) { allowed ->
+                            if (allowed) {
+                                finishDelete(true, "已从存储中删除文件")
+                            } else {
+                                // 用户取消授权框：不删除文件，仅提示
+                                android.widget.Toast.makeText(
+                                    context, "已取消删除", android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+
+                    downloadUtil.hasAllFilesAccess() -> {
+                        val fileDeleted = downloadUtil.deleteLocalSongFile(path)
+                        finishDelete(fileDeleted, if (fileDeleted) "已从存储中删除文件" else "已从列表移除，文件删除失败")
+                    }
+
+                    else -> {
+                        val fileDeleted = downloadUtil.deleteLocalSongFile(path)
+                        finishDelete(fileDeleted, if (fileDeleted) "已从存储中删除文件" else "已从列表移除，文件可能需重启后彻底删除")
+                    }
                 }
             }
         }

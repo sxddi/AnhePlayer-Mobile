@@ -307,6 +307,8 @@ fun HistoryScreen(
                                 }
                             },
                             swipeEnabled = swipeEnabled,
+                            // [nbx v53] 最近播放：在线歌曲副标题追加音源
+                            showSource = true,
 
                             thumbnailSize = thumbnailSize,
                             onPlay = {

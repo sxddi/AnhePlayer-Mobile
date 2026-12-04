@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,7 +71,8 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        PreferenceGroupTitle(title = stringResource(R.string.grp_content_and_download))
+        // [nbx v65] 功能菜单归类：在线音源/账号 单独成组
+        PreferenceGroupTitle(title = "在线音源与账号")
 
         ElevatedCard(
             modifier = Modifier.fillMaxWidth()
@@ -117,6 +119,15 @@ fun SettingsScreen(
                 icon = { Icon(Icons.Rounded.Radio, null) },
                 onClick = { navController.navigate("settings/radio") }
             )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // [nbx v65] 功能菜单归类：本地媒体/存储/备份 单独成组
+        PreferenceGroupTitle(title = "本地媒体与存储")
+
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth()
+        ) {
             PreferenceEntry(
                 title = { Text(stringResource(R.string.grp_local_media)) },
                 description = stringResource(R.string.grp_local_media_description),
@@ -128,6 +139,13 @@ fun SettingsScreen(
                 description = stringResource(R.string.grp_download_storage_description),
                 icon = { Icon(Icons.Rounded.Download, null) },
                 onClick = { navController.navigate("settings/storage") }
+            )
+            // [nbx v65] WebDAV 备份与歌单同步入口
+            PreferenceEntry(
+                title = { Text("备份与同步") },
+                description = "WebDAV 云端备份与多端歌单同步",
+                icon = { Icon(Icons.Rounded.Sync, null) },
+                onClick = { navController.navigate("settings/backup") }
             )
         }
         Spacer(modifier = Modifier.height(16.dp))

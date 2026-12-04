@@ -177,8 +177,8 @@ class QueueBoard(
                 match.replaceAll(mediaList.filterNotNull())
                 match.queuePos = startIndex
                 if (shuffled) {
-                    shuffle(match, false, true)
-                    match.queuePos = match.queue.indexOf(match.queue.find { it.shuffleIndex == 0 })
+                    // [nbx v68] preserveCurrent：打乱后保留用户点选的歌为起点，而非随机跳到 shuffleIndex==0
+                    shuffle(match, true, true)
                 }
 
                 match.playlistId = continuationEndpoint
@@ -200,8 +200,8 @@ class QueueBoard(
                     // no need update index in db, onMediaItemTransition() has alread done it
                 }
                 if (shuffled) {
-                    shuffle(match, false, true)
-                    match.queuePos = match.queue.indexOf(match.queue.find { it.shuffleIndex == 0 })
+                    // [nbx v68] preserveCurrent：打乱后保留用户点选的歌为起点，而非随机跳到 shuffleIndex==0
+                    shuffle(match, true, true)
                 }
 
                 match.playlistId = continuationEndpoint
@@ -225,8 +225,8 @@ class QueueBoard(
                     match.queuePos = match.queue.indexOf(findSong) // track the index we jumped to
                 }
                 if (shuffled) {
-                    shuffle(match, false, true)
-                    match.queuePos = match.queue.indexOf(match.queue.find { it.shuffleIndex == 0 })
+                    // [nbx v68] preserveCurrent：打乱后保留用户点选的歌为起点，而非随机跳到 shuffleIndex==0
+                    shuffle(match, true, true)
                 }
 
                 match.playlistId = continuationEndpoint
@@ -240,15 +240,15 @@ class QueueBoard(
                 if (anyExts != null) {
                     addSongsToQueue(anyExts, Int.MAX_VALUE, mediaList.filterNotNull(), saveToDb = false)
                     if (shuffled) {
-                        shuffle(anyExts, false, true)
-                        anyExts.queuePos = anyExts.queue.indexOf(anyExts.queue.find { it.shuffleIndex == 0 })
+                        // [nbx v68] preserveCurrent：打乱后保留当前歌为起点
+                        shuffle(anyExts, true, true)
                         anyExts.playlistId = continuationEndpoint
                     }
                 } else {
                     addSongsToQueue(match, Int.MAX_VALUE, mediaList.filterNotNull(), saveToDb = false)
                     if (shuffled) {
-                        shuffle(match, false, true)
-                        match.queuePos = match.queue.indexOf(match.queue.find { it.shuffleIndex == 0 })
+                        // [nbx v68] preserveCurrent：打乱后保留当前歌为起点
+                        shuffle(match, true, true)
                         match.playlistId = continuationEndpoint
                     }
                 }
@@ -265,8 +265,8 @@ class QueueBoard(
                 // add items to existing queue unconditionally
                 addSongsToQueue(match, Int.MAX_VALUE, mediaList.filterNotNull(), saveToDb = false)
                 if (shuffled) {
-                    shuffle(match, false, true)
-                    match.queuePos = match.queue.indexOf(match.queue.find { it.shuffleIndex == 0 })
+                    // [nbx v68] preserveCurrent：打乱后保留用户点选的歌为起点，而非随机跳到 shuffleIndex==0
+                    shuffle(match, true, true)
                 }
 
                 match.title = "${match.title} +\u200B"
@@ -300,8 +300,8 @@ class QueueBoard(
             )
             masterQueues.add(newQueue)
             if (shuffled) {
-                shuffle(masterQueues.size - 1, false, true)
-                newQueue.queuePos = newQueue.queue.indexOf(newQueue.queue.find { it.shuffleIndex == 0 })
+                    // [nbx v68] preserveCurrent：打乱后保留用户点选的歌（startIndex）为起点
+                    shuffle(masterQueues.size - 1, true, true)
             }
 
             saveQueueSongs(newQueue)
@@ -764,7 +764,17 @@ class QueueBoard(
 
         // I have no idea why this value gets reset to 0 by the end... but ig this works
         val queuePos = item.getQueuePosShuffled()
-        val lastSongPos = if (shouldResume) item.lastSongPos else C.TIME_UNSET
+        // [nbx v65] 钳制续播断点，避免退出时机异常导致 lastSongPos 越界，
+        // 恢复后一播放就立即结束跳到下一首（用户期望接着当前歌播放）。
+        val rawLastPos = item.lastSongPos
+        val itemDurationMs = item.getCurrentSong()?.duration?.takeIf { it > 0 }?.times(1000L)
+        val resumePos = when {
+            !shouldResume -> C.TIME_UNSET
+            itemDurationMs == null -> rawLastPos
+            rawLastPos in 0 until itemDurationMs -> rawLastPos
+            else -> C.TIME_UNSET
+        }
+        val lastSongPos = resumePos
         val realQueuePos = item.queuePos
         masterIndex = masterQueues.indexOf(item)
 

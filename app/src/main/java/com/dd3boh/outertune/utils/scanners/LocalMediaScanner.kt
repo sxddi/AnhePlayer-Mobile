@@ -51,6 +51,7 @@ import com.dd3boh.outertune.ui.utils.MEDIA_PERMISSION_LEVEL
 import com.dd3boh.outertune.utils.closestAlbumMatch
 import com.dd3boh.outertune.utils.closestMatch
 import com.dd3boh.outertune.utils.dataStore
+import com.dd3boh.outertune.utils.get
 import com.dd3boh.outertune.utils.lmScannerCoroutine
 import com.dd3boh.outertune.utils.reportException
 import kotlinx.coroutines.CoroutineScope
@@ -867,7 +868,7 @@ class LocalMediaScanner(val context: Context, scannerImpl: ScannerImpl) {
             val allSongs = database.allLocalSongs().fastMapNotNull { it.song.localPath }.toSet()
             ArrayList(mediaStoreSongs.filterNot { it.song.song.localPath in allSongs })
         } else {
-            mediaStoreSongs
+            ArrayList(mediaStoreSongs)
         }
 
         scannerProgressCurrent.value = finalSongs.size

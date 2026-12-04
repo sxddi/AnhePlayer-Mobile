@@ -340,5 +340,10 @@
     <string name="equalizer_offload_warning">已开启音频硬件卸载，均衡器可能不生效，请在播放设置中关闭后重试</string>
     <string name="show_bitrate_title">列表显示比特率</string>
     <string name="show_bitrate_description">在本地歌曲列表每首歌的副标题尾部显示比特率</string>
+    <string name="pull_to_scan_library_title">下拉更新媒体库</string>
+    <string name="pull_to_scan_library_description">在「媒体库」页下拉并保持 3 秒可扫描更新本地媒体库（其它页面不受影响）</string>
+    <string name="pull_to_scan_hint">继续下拉保持 %1$s 秒以更新媒体库</string>
     <string name="write_lyrics_to_song">写入歌曲</string>
+    <string name="mini_player_enable_title">点击歌词弹出播放窗</string>
+    <string name="mini_player_enable_description">轻点状态栏悬浮歌词，弹出含封面、歌名、播放控制的小播放窗；小窗位置可单独调整</string>
 </resources>

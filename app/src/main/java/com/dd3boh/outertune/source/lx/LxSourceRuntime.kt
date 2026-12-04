@@ -182,8 +182,18 @@ object LxSourceRuntime {
             })
         }
         handler?.post {
-            context?.getGlobalObject()?.getJSFunction("__lx_native__")
-                ?.call(runtimeKey, "request", payload.toString())
+            // [nbx v64] JS 侧脚本函数或 JSON.parse 抛错不能冲垮 HandlerThread，
+            // 否则整个进程崩溃。失败时补发一个失败响应，让 await 正常结束。
+            runCatching {
+                context?.getGlobalObject()?.getJSFunction("__lx_native__")
+                    ?.call(runtimeKey, "request", payload.toString())
+            }.onFailure { e ->
+                Log.w(TAG, "音源 request 调用失败: ${e.message}")
+                pending.remove(requestKey)?.complete(buildJsonObject {
+                    put("status", kotlinx.serialization.json.JsonPrimitive(false))
+                    put("errorMessage", kotlinx.serialization.json.JsonPrimitive(e.message ?: "音源脚本执行失败"))
+                })
+            }
         }
         try {
             val result = withTimeout(60_000) { deferred.await() }
@@ -246,8 +256,17 @@ object LxSourceRuntime {
                 })
             }
             handler?.post {
-                context?.getGlobalObject()?.getJSFunction("__lx_native__")
-                    ?.call(runtimeKey, "request", payload.toString())
+                // [nbx v64] 同 resolve：JS 异常兜底，补发失败响应避免线程崩溃与 await 挂起
+                runCatching {
+                    context?.getGlobalObject()?.getJSFunction("__lx_native__")
+                        ?.call(runtimeKey, "request", payload.toString())
+                }.onFailure { e ->
+                    Log.w(TAG, "音源附加信息 request 调用失败($action): ${e.message}")
+                    pending.remove(requestKey)?.complete(buildJsonObject {
+                        put("status", kotlinx.serialization.json.JsonPrimitive(false))
+                        put("errorMessage", kotlinx.serialization.json.JsonPrimitive(e.message ?: "音源脚本执行失败"))
+                    })
+                }
             }
             try {
                 val result = withTimeoutOrNull(EXTRA_REQUEST_TIMEOUT_MS) { deferred.await() } ?: return null
@@ -323,7 +342,12 @@ object LxSourceRuntime {
 
     private fun createNativeBridge(js: QuickJSContext) {
         js.getGlobalObject().setProperty("__lx_native_call__") { args ->
-            if (args[0] == runtimeKey) handleScriptAction(args[1] as String, args[2] as String)
+            // [nbx v64] 脚本传入的参数类型/内容异常时兜底，避免抛回 JS 边界冲垮运行时
+            runCatching {
+                if (args[0] == runtimeKey) handleScriptAction(args[1] as String, args[2] as String)
+            }.onFailure { e ->
+                Log.w(TAG, "音源脚本回调参数异常: ${e.message}")
+            }
             null
         }
         js.getGlobalObject().setProperty("__lx_native_call__set_timeout") { args ->
@@ -493,7 +517,16 @@ object LxSourceRuntime {
     }
 
     private fun callJs(action: String, data: String) {
-        handler?.post { context?.getGlobalObject()?.getJSFunction("__lx_native__")?.call(runtimeKey, action, data) }
+        handler?.post {
+            // [nbx v64] response / set_timeout 回调同样兜底：脚本处理 HTTP 响应时
+            // 若对纯文本错误页(如 'Internal Server Error')做 JSON.parse 会抛错，
+            // 绝不能让它冲垮 HandlerThread 导致整个 App 崩溃。
+            runCatching {
+                context?.getGlobalObject()?.getJSFunction("__lx_native__")?.call(runtimeKey, action, data)
+            }.onFailure { e ->
+                Log.w(TAG, "音源回调 $action 执行失败: ${e.message}")
+            }
+        }
     }
 
     /**

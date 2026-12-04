@@ -131,7 +131,7 @@ fun KugouSearchScreen(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
                     itemsIndexed(state.localSongs, key = { _, song -> "local_${song.id}" }) { index, song ->
-                        KugouSongRow(song, navController, onPlay = { playback(state.localSongs, index, "本地搜索：${state.query.trim()}") }, sourceLabel = "本地音乐")
+                        KugouSongRow(song, navController, onPlay = { playback(state.localSongs, index, "本地搜索") }, sourceLabel = "本地音乐")
                     }
                 }
                 item("online_title") {
@@ -150,7 +150,7 @@ fun KugouSearchScreen(
                 }
                 if (state.type == KugouSearchType.SONG) {
                     itemsIndexed(state.songs, key = { _, song -> "online_${song.id}" }) { index, song ->
-                        KugouSongRow(song, navController, onPlay = { playback(state.songs, index, "酷狗搜索：${state.query.trim()}（已加载结果）") })
+                        KugouSongRow(song, navController, onPlay = { playback(state.songs, index, "酷狗搜索") })
                     }
                     if (state.songPage > 0 && state.songs.isEmpty() && !state.songsLoading) item("songs_empty") { KugouMessage("没有找到匹配歌曲，试试其他关键词。") }
                     item("songs_footer") { KugouPageFooter(state.songsLoading, state.songsHasMore, state.songsError, viewModel::loadMore, page = state.songPage) }

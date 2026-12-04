@@ -30,10 +30,10 @@ android {
         applicationId = "com.dd3boh.outertune"
         minSdk = 24
         targetSdk = 36
-        versionCode = 259
+        versionCode = 275
         versionName = "2.0.44"
         // Nbx 自用版迭代号：每次修改递增，与上游官方版本号解耦
-        buildConfigField("String", "NBX_VERSION", "\"v52\"")
+        buildConfigField("String", "NBX_VERSION", "\"v68\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -29,7 +29,6 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -63,8 +62,6 @@ import com.dd3boh.outertune.constants.GridThumbnailHeight
 import com.dd3boh.outertune.constants.LibraryViewType
 import com.dd3boh.outertune.constants.LibraryViewTypeKey
 import com.dd3boh.outertune.constants.LocalLibraryEnableKey
-import com.dd3boh.outertune.constants.PlaylistFilter
-import com.dd3boh.outertune.constants.PlaylistFilterKey
 import com.dd3boh.outertune.constants.PlaylistSortDescendingKey
 import com.dd3boh.outertune.constants.PlaylistSortType
 import com.dd3boh.outertune.constants.PlaylistSortTypeKey
@@ -102,8 +99,7 @@ fun LibraryPlaylistsScreen(
     val menuState = LocalMenuState.current
     val coroutineScope = rememberCoroutineScope()
 
-    var filter by rememberEnumPreference(PlaylistFilterKey, PlaylistFilter.LIBRARY)
-    libraryFilterContent?.let { filter = PlaylistFilter.LIBRARY }
+    // [nbx v65] filter 已废弃（过滤器菜单项移除），保留 libraryFilterContent 逻辑不变
     val localLibEnable by rememberPreference(LocalLibraryEnableKey, defaultValue = true)
 
     var playlistViewType by rememberEnumPreference(PlaylistViewTypeKey, LibraryViewType.GRID)
@@ -194,24 +190,7 @@ fun LibraryPlaylistsScreen(
                 Spacer(Modifier.width(4.dp))
                 ActionDropdown(
                     actions = listOf(
-                        DropdownItem(
-                            title = stringResource(R.string.library_filter),
-                            leadingIcon = { Icon(Icons.Rounded.FilterAlt, null) },
-                            action = {},
-                            secondaryDropdown =
-                                listOf(
-                                    DropdownItem(
-                                        title = stringResource(R.string.filter_library),
-                                        leadingIcon = null,
-                                        action = { filter = PlaylistFilter.LIBRARY }
-                                    ),
-                                    DropdownItem(
-                                        title = stringResource(R.string.filter_downloaded),
-                                        leadingIcon = null,
-                                        action = { filter = PlaylistFilter.DOWNLOADED }
-                                    ),
-                                )
-                        ),
+                        // [nbx v65] 已移除"过滤器"菜单项（当前点击无反应；四大主页用滑动切换更方便）
                         DropdownItem(
                             title = stringResource(R.string.create_playlist),
                             leadingIcon = { Icon(Icons.Rounded.Add, null) },

@@ -156,7 +156,8 @@ fun OnlineSearchResult(
                         val playbackItems = viewModel.preparePlaybackQueue(source, item.id)
                         playerConnection.playQueue(
                             ListQueue(
-                                title = "${source.displayName}搜索：${viewModel.query}",
+                                // [nbx v56] 固定队列名：避免每次搜索词不同都新建一个队列，堆积在播放队列里
+                                title = "在线搜索",
                                 items = playbackItems,
                                 startIndex = playbackItems.indexOfFirst { it.id == item.id },
                             ),

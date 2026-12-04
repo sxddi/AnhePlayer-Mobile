@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import com.dd3boh.outertune.R
 import com.dd3boh.outertune.constants.SlimNavBarKey
 import com.dd3boh.outertune.constants.ShowBitrateKey
+import com.dd3boh.outertune.constants.PullToScanLibraryKey
 import com.dd3boh.outertune.constants.SwipeToQueueHomeKey
 import com.dd3boh.outertune.ui.component.SwitchPreference
 import com.dd3boh.outertune.utils.rememberPreference
@@ -28,6 +29,7 @@ fun ColumnScope.AppearanceMiscFrag() {
     // 此处（外观页）原为重复项，故移除，仅保留细长导航栏开关。
     val (slimNav, onSlimNavChange) = rememberPreference(SlimNavBarKey, defaultValue = false)
     val (showBitrate, onShowBitrateChange) = rememberPreference(ShowBitrateKey, defaultValue = false)
+    val (pullToScanLibrary, onPullToScanLibraryChange) = rememberPreference(PullToScanLibraryKey, defaultValue = true)
     val (swipeToQueueHome, onSwipeToQueueHomeChange) = rememberPreference(SwipeToQueueHomeKey, defaultValue = true)
 
     SwitchPreference(
@@ -45,6 +47,15 @@ fun ColumnScope.AppearanceMiscFrag() {
         icon = { Icon(Icons.Rounded.MoreHoriz, null) },
         checked = showBitrate,
         onCheckedChange = onShowBitrateChange
+    )
+
+    // [nbx v53] 媒体库页下拉保持 3 秒扫描本地媒体库
+    SwitchPreference(
+        title = { Text(stringResource(R.string.pull_to_scan_library_title)) },
+        description = stringResource(R.string.pull_to_scan_library_description),
+        icon = { Icon(Icons.Rounded.MoreHoriz, null) },
+        checked = pullToScanLibrary,
+        onCheckedChange = onPullToScanLibraryChange
     )
 
     // [nbx v46] 仅控制四主页的右滑加队列（左滑翻页不受影响）

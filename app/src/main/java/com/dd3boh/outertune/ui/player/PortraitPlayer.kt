@@ -168,8 +168,12 @@ fun PortraitPlayer(
 
     // 拖动进度条时，歌词预览跟随拖动位置
     val playerPosition = rememberPlayerPosition(playerConnection)
+    // [nbx v55] 实时预览偏差：调整时歌词即时前后移动
+    val previewDelta by com.dd3boh.outertune.lyrics.LyricPreviewOffset.deltaMs.collectAsState()
     val dragPosition = remember { mutableStateOf<Long?>(null) }
-    val positionProvider: () -> Long = remember { { dragPosition.value ?: playerPosition.longValue } }
+    val positionProvider: () -> Long = remember(previewDelta) {
+        { (dragPosition.value ?: playerPosition.longValue) - previewDelta }
+    }
     val seekTo: (Long) -> Unit = remember {
         { target ->
             playerConnection.player.seekTo(target)

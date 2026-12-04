@@ -61,11 +61,14 @@ import com.dd3boh.outertune.constants.FloatingLyricsHideInPlayerKey
 import com.dd3boh.outertune.constants.FloatingLyricsHideTranslationKey
 import com.dd3boh.outertune.constants.FloatingLyricsLeftAlignKey
 import com.dd3boh.outertune.constants.FloatingLyricsShowNextLineKey
+import com.dd3boh.outertune.constants.FloatingLyricsScrollAnimKey
 import com.dd3boh.outertune.constants.FloatingLyricsWidthDpKey
 import com.dd3boh.outertune.constants.FloatingLyricsXPercentKey
 import com.dd3boh.outertune.constants.FloatingLyricsYPxKey
 import com.dd3boh.outertune.constants.TopBarInsets
+import com.dd3boh.outertune.ui.component.ColorPickerDialog
 import com.dd3boh.outertune.ui.component.ColumnWithContentPadding
+import com.dd3boh.outertune.ui.component.ListPreference
 import com.dd3boh.outertune.ui.component.PreferenceEntry
 import com.dd3boh.outertune.ui.component.PreferenceGroupTitle
 import com.dd3boh.outertune.ui.component.SwitchPreference
@@ -120,6 +123,8 @@ fun FloatingLyricsSettings(
     val (enabled, onEnabledChange) = rememberPreference(FloatingLyricsEnabledKey, false)
     val (fontSize, onFontSizeChange) = rememberPreference(FloatingLyricsFontSizeKey, 17f)
     val (color, onColorChange) = rememberPreference(FloatingLyricsColorKey, 0xFFFFFFFF.toInt())
+    // [nbx v65] 取色板弹窗状态
+    var showColorPicker by remember { mutableStateOf(false) }
     val (xPercent, onXPercentChange) = rememberPreference(FloatingLyricsXPercentKey, 50f)
     val (yPx, onYPxChange) = rememberPreference(FloatingLyricsYPxKey, 0)
     val (bgAlpha, onBgAlphaChange) = rememberPreference(FloatingLyricsBackgroundAlphaKey, 51)
@@ -127,6 +132,7 @@ fun FloatingLyricsSettings(
     val (leftAlign, onLeftAlignChange) = rememberPreference(FloatingLyricsLeftAlignKey, false)
     val (hideTranslation, onHideTranslationChange) = rememberPreference(FloatingLyricsHideTranslationKey, true)
     val (showNextLine, onShowNextLineChange) = rememberPreference(FloatingLyricsShowNextLineKey, true)
+    val (scrollAnim, onScrollAnimChange) = rememberPreference(FloatingLyricsScrollAnimKey, false)
     val (hideInPlayer, onHideInPlayerChange) = rememberPreference(FloatingLyricsHideInPlayerKey, true)
 
     ColumnWithContentPadding(
@@ -239,39 +245,21 @@ fun FloatingLyricsSettings(
                 onValueChange = { onBgAlphaChange(it.roundToInt()); OverlayRefreshBus.ping() },
             )
 
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "选择颜色",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    lyricColors.forEach { (_, value) ->
-                        val selected = color == value
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color(value))
-                                .border(
-                                    width = if (selected) 3.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = CircleShape,
-                                )
-                                .clickable {
-                                    onColorChange(value)
-                                    OverlayRefreshBus.ping()
-                                },
-                        )
-                    }
-                }
-            }
+            // [nbx v65] 文字颜色改为全色域取色板入口（Hex/SV/色相/透明度/恢复默认）
+            PreferenceEntry(
+                title = { Text("文字颜色") },
+                description = "点击查看取色板，可选任意颜色与透明度",
+                onClick = { showColorPicker = true },
+                trailingContent = {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(color))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                    )
+                },
+            )
 
             SwitchPreference(
                 title = { Text("歌词文本居左对齐") },
@@ -284,6 +272,14 @@ fun FloatingLyricsSettings(
                 description = "在当前歌词下方以半透明小字提示下一句",
                 checked = showNextLine,
                 onCheckedChange = { onShowNextLineChange(it); OverlayRefreshBus.ping() },
+            )
+            // [nbx v62] 歌词显示方式由开关改为单选选项
+            ListPreference(
+                title = { Text("歌词显示方式") },
+                selectedValue = scrollAnim,
+                values = listOf(false, true),
+                valueText = { if (it) "整行滚动（上滑消失/滑入）" else "淡入淡出（原效果）" },
+                onValueSelected = { onScrollAnimChange(it); OverlayRefreshBus.ping() },
             )
             SwitchPreference(
                 title = { Text("不显示翻译") },
@@ -352,6 +348,19 @@ fun FloatingLyricsSettings(
         windowInsets = TopBarInsets,
         scrollBehavior = scrollBehavior,
     )
+
+    // [nbx v65] 全色域取色板
+    if (showColorPicker) {
+        ColorPickerDialog(
+            initialColor = color,
+            onDismiss = { showColorPicker = false },
+            onConfirm = { picked ->
+                onColorChange(picked)
+                OverlayRefreshBus.ping()
+                showColorPicker = false
+            },
+        )
+    }
 }
 
 @Composable

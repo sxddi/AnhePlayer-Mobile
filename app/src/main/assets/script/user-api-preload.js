@@ -335,7 +335,15 @@ globalThis.lx_setup = (key, id, name, description, version, author, homepage, ra
     writable: false,
     value: (_key, action, data) => {
       if (key != _key) return 'Invalid key'
-      return data == null ? jsCall(action) : jsCall(action, JSON.parse(data))
+      // [nbx v64] 原生回传的 data 可能因音源接口返回纯文本错误页(如 'Internal Server Error')
+      // 而非合法 JSON。JSON.parse 抛错会冒泡到 QuickJSContext.call 并冲垮原生线程，
+      // 这里整体兜底：解析失败或业务函数异常都只返回错误字符串，绝不让异常跨过 JS 边界。
+      try {
+        return data == null ? jsCall(action) : jsCall(action, JSON.parse(data))
+      } catch (e) {
+        console.error('__lx_native__ error:', e && e.message ? e.message : e)
+        return 'JS error: ' + (e && e.message ? e.message : e)
+      }
     },
   })
 

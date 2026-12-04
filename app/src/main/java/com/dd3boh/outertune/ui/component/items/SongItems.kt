@@ -98,6 +98,8 @@ fun SongListItem(
     showDownloadIcon: Boolean = true,
     /** [nbx v42] 副标题尾部显示比特率（仅本地歌曲列表开启） */
     showBitrate: Boolean = false,
+    /** [nbx v53] 副标题显示在线歌曲的音源（最近播放页开启） */
+    showSource: Boolean = false,
 
     thumbnailSize: Int,
     onPlay: () -> Unit,
@@ -116,13 +118,28 @@ fun SongListItem(
             val format by LocalDatabase.current.format(song.id).collectAsState(initial = null)
             format?.bitrate?.takeIf { it > 0 }?.let { "${it / 1000} Kbps" }
         } else null
+        // [nbx v53] 最近播放页：在线歌曲副标题追加音源中文名，本地歌曲不显示
+        val sourceText: String? = if (showSource && !song.song.isLocal) {
+            val src = song.song.source
+            when {
+                com.dd3boh.outertune.source.SourceCapabilities.isConcept(src) -> "酷狗概念版"
+                src == "kg" -> "酷狗音乐"
+                src == "wy" -> "网易云音乐"
+                src == "tx" -> "QQ 音乐"
+                src == "kw" -> "酷我音乐"
+                src == "qs" -> "汽水音乐"
+                !src.isNullOrBlank() -> src
+                else -> null
+            }
+        } else null
         ListItem(
             title = song.song.title,
             subtitle = joinByBullet(
                 (if (BuildConfig.DEBUG) song.song.id else ""),
                 song.artists.joinToString { it.name },
                 makeTimeString(song.song.duration * 1000L),
-                bitrateText
+                bitrateText,
+                sourceText
             ),
             badges = {
                 // [nbx v44] 下载页为在线下载行（isLocal=0），其 liked 与媒体库本地行不同步，

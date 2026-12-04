@@ -135,6 +135,81 @@ class DownloadUtil @Inject constructor(
         return null
     }
 
+    /**
+     * [nbx v61] 真正删除本地歌曲文件。
+     * 分区存储下 java.io.File.delete() 删不掉公共目录（Music/Download 等）的文件，
+     * 因此优先用 MediaStore 按 DATA 路径查到 _id 再 delete；失败再用 File.delete() 兜底。
+     * 返回是否至少有一种方式删除成功。
+     */
+    fun deleteLocalSongFile(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        var deleted = false
+        // 1) MediaStore：按真实路径查询媒体记录并用 ContentResolver 删除
+        try {
+            val resolver = context.contentResolver
+            val collection = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val selection = "${android.provider.MediaStore.Audio.Media.DATA}=?"
+            val cursor = resolver.query(
+                collection,
+                arrayOf(android.provider.MediaStore.MediaColumns._ID),
+                selection,
+                arrayOf(path),
+                null,
+            )
+            cursor?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(c.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns._ID))
+                    val uri = android.content.ContentUris.withAppendedId(collection, id)
+                    try {
+                        if (resolver.delete(uri, null, null) > 0) deleted = true
+                    } catch (_: Exception) {
+                        // 个别系统版本禁止删除媒体记录，继续用 File 兜底
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        // 2) File.delete() 兜底（app 私有目录、旧版、MediaStore 无记录时）
+        if (!deleted) {
+            deleted = runCatching { java.io.File(path).delete() }.getOrDefault(false)
+        }
+        return deleted
+    }
+
+    /**
+     * [nbx v62] 用户是否已授予「所有文件访问权限」(MANAGE_EXTERNAL_STORAGE)。
+     * 授予后 java.io.File.delete() 可直接删除公共目录文件，是最可靠的删除路径。
+     */
+    fun hasAllFilesAccess(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()
+
+    /**
+     * [nbx v62] 按绝对路径查 MediaStore 的媒体 Uri，供系统删除授权框
+     * (MediaStore.createDeleteRequest) 使用。查不到返回 null。
+     */
+    fun getMediaStoreUriForPath(path: String?): android.net.Uri? {
+        if (path.isNullOrBlank()) return null
+        return try {
+            val resolver = context.contentResolver
+            val collection = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val cursor = resolver.query(
+                collection,
+                arrayOf(android.provider.MediaStore.MediaColumns._ID),
+                "${android.provider.MediaStore.Audio.Media.DATA}=?",
+                arrayOf(path),
+                null,
+            )
+            cursor?.use { c ->
+                if (c.moveToNext()) {
+                    val id = c.getLong(c.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns._ID))
+                    android.content.ContentUris.withAppendedId(collection, id)
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** [nbx v36] 读取本地文件当前标签；无本地文件时返回空标签。 */
     suspend fun readTags(uri: android.net.Uri): EditableTags = metadataWriter.readEditableTags(uri)
 

@@ -56,9 +56,30 @@ class LyricsHelper @Inject constructor(
 
         val parserOptions = LrcUtils.LrcParserOptions(trim, multiline, "Unable to parse lyrics")
 
-        // 各来源只解析一次，避免按模式重复 IO
-        val embedded = getEmbeddedLyrics(mediaMetadata, parserOptions)
-        val local = getLocalLyrics(mediaMetadata, parserOptions)
+        // [nbx v56] 歌词时间偏差的真相源：按歌曲持久化的偏差值。
+        // v51-v55 依赖把 offset 写进歌词文件，在线歌曲/写文件失败时偏差丢失。
+        // 现在解析前统一把该偏差注入歌词文本（覆盖文件里可能存在的旧 offset），
+        // App 内显示不再依赖写文件是否成功；写文件仅作为外部播放器兼容。
+        val savedOffset = LyricOffsetStore.get(context, mediaMetadata.id)
+        fun parseWithOffset(raw: String): SemanticLyrics? {
+            val adjusted = if (savedOffset != 0) LrcOffset.write(raw, savedOffset) else raw
+            return parseLrc(adjusted, trim, multiline)
+        }
+
+        val path = mediaMetadata.localPath
+        // 内嵌/本地：无偏差时走原路径（保留 .ttml/.srt 等增强解析）；有偏差时读原文注入后重解析
+        val embedded = if (savedOffset != 0 && path != null) {
+            LocalLyricsProvider.getEmbeddedLyricsText(path)?.let { parseWithOffset(it) }
+                ?: getEmbeddedLyrics(mediaMetadata, parserOptions)
+        } else {
+            getEmbeddedLyrics(mediaMetadata, parserOptions)
+        }
+        val local = if (savedOffset != 0 && path != null) {
+            LocalLyricsProvider.getLocalLyricsText(path)?.let { parseWithOffset(it) }
+                ?: getLocalLyrics(mediaMetadata, parserOptions)
+        } else {
+            getLocalLyrics(mediaMetadata, parserOptions)
+        }
         val cached = cache.get(mediaMetadata.id)?.firstOrNull()
         val dbLyrics = LyricsCachePolicy.usable(
             mediaMetadata.source,
@@ -72,14 +93,14 @@ class LyricsHelper @Inject constructor(
             database.query {
                 upsert(LyricsEntity(id = mediaMetadata.id, lyrics = raw))
             }
-            remote = parseLrc(raw, trim, multiline)
+            remote = parseWithOffset(raw)
             return remote
         }
 
         // 在线来源统一封装：内存缓存 > 数据库缓存 > 网络
         suspend fun online(): SemanticLyrics? {
-            cached?.let { return parseLrc(it.lyrics, trim, multiline) }
-            dbLyrics?.let { return parseLrc(it, trim, multiline) }
+            cached?.let { return parseWithOffset(it.lyrics) }
+            dbLyrics?.let { return parseWithOffset(it) }
             return remoteLyrics()
         }
 
@@ -143,6 +164,14 @@ class LyricsHelper @Inject constructor(
             if (!text.isNullOrBlank()) return text to source
         }
         return null
+    }
+
+    /**
+     * [nbx v55] 清掉某首歌的在线歌词内存缓存。
+     * 写入时间偏差后必须调用，否则在线歌词会命中写入前的旧缓存，导致偏差「失效」。
+     */
+    fun clearCache(songId: String) {
+        cache.remove(songId)
     }
 
     /**

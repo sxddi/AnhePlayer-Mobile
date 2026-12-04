@@ -29,6 +29,10 @@ interface SongsDao {
     @Query("SELECT * FROM song WHERE id = :songId")
     fun song(songId: String?): Flow<Song?>
 
+    // [nbx v65] WebDAV 备份同步所需
+    @Query("SELECT * FROM song WHERE id = :songId")
+    fun songEntityById(songId: String): SongEntity?
+
     @Transaction
     @Query("SELECT * FROM song WHERE title LIKE '%' || :query || '%' AND (inLibrary IS NOT NULL OR dateDownload IS NOT NULL) LIMIT :previewSize")
     fun searchSongs(query: String, previewSize: Int = Int.MAX_VALUE): Flow<List<Song>>

@@ -94,6 +94,7 @@ fun Lyrics(
     }
 
     val playerPosition = rememberPlayerPosition(playerConnection)
+    val previewDelta by com.dd3boh.outertune.lyrics.LyricPreviewOffset.deltaMs.collectAsState()
     val latestSliderPosition by rememberUpdatedState(sliderPositionProvider)
 
     val textColor = MaterialTheme.colorScheme.secondary
@@ -123,7 +124,8 @@ fun Lyrics(
     ) {
         LyricsView(
             display = display,
-            positionProvider = { latestSliderPosition() ?: playerPosition.longValue },
+            // [nbx v55] 减去实时预览偏差，滑动调整时歌词即时前后移动
+            positionProvider = { (latestSliderPosition() ?: playerPosition.longValue) - previewDelta },
             onSeek = {
                 playerConnection.player.seekTo(it)
                 playerPosition.longValue = it

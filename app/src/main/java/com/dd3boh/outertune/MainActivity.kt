@@ -15,11 +15,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.core.animateDpAsState
@@ -139,9 +141,9 @@ import com.dd3boh.outertune.ui.component.rememberBottomSheetState
 import com.dd3boh.outertune.ui.component.MainNavigationDrawer
 import com.dd3boh.outertune.ui.component.MainNavigationTopBar
 import com.dd3boh.outertune.ui.component.PlaybackErrorDialog
-import com.dd3boh.outertune.ui.component.AppUpdatePrompt
 import com.dd3boh.outertune.ui.component.shimmer.ShimmerTheme
 import com.dd3boh.outertune.ui.menu.BottomSheetMenu
+import com.dd3boh.outertune.ui.overlay.MediaDeleteBus
 import com.dd3boh.outertune.ui.overlay.OverlayUiState
 import com.dd3boh.outertune.ui.menu.MenuState
 import com.dd3boh.outertune.ui.player.BottomSheetPlayer
@@ -181,6 +183,7 @@ import com.dd3boh.outertune.ui.screens.settings.LogSettingsScreen
 import com.dd3boh.outertune.ui.screens.settings.LxSourceSettings
 import com.dd3boh.outertune.ui.screens.settings.RadioSettingsScreen
 import com.dd3boh.outertune.ui.screens.settings.FloatingLyricsSettings
+import com.dd3boh.outertune.ui.screens.settings.BackupSettingsScreen
 import com.dd3boh.outertune.ui.screens.settings.SettingsScreen
 import com.dd3boh.outertune.ui.screens.settings.StorageSettings
 import com.dd3boh.outertune.ui.theme.OuterTuneTheme
@@ -208,6 +211,10 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var downloadUtil: DownloadUtil
+
+    // [nbx v65] WebDAV 备份同步管理器
+    @Inject
+    lateinit var webDavSyncManager: com.dd3boh.outertune.backup.WebDavSyncManager
 
     lateinit var connectivityObserver: NetworkConnectivityObserver
 
@@ -242,8 +249,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         isActivityResumed = true
         observeAudioPermission(checkSelfPermission(MEDIA_PERMISSION_LEVEL) == PackageManager.PERMISSION_GRANTED)
-        appUpdateViewModel.checkAutomatically()
+        // [nbx v65] 已移除主页面主动更新检查/弹窗，仅保留 设置→关于 里的手动检查
         com.dd3boh.outertune.source.kugou.KugouConcept.onForeground()
+        // [nbx v65] 回到前台触发 WebDAV 自动同步
+        webDavSyncManager.onAppForeground()
     }
 
     override fun onPause() {
@@ -267,6 +276,16 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, getString(R.string.scanner_missing_storage_perm), Toast.LENGTH_SHORT).show()
             }
         }
+
+    // [nbx v62] 系统删除媒体文件授权框（MediaStore.createDeleteRequest）。
+    // 挂在 Activity 级，菜单关闭后回调仍可靠执行。
+    private val mediaDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val allowed = result.resultCode == android.app.Activity.RESULT_OK
+            pendingDeleteCallback?.invoke(allowed)
+            pendingDeleteCallback = null
+        }
+    private var pendingDeleteCallback: ((Boolean) -> Unit)? = null
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("pendingPermissionScan", permissionScanPending)
@@ -296,6 +315,8 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // [nbx v65] 启动 WebDAV 自动同步监听
+        webDavSyncManager.start()
         lastObservedAudioPermission = checkSelfPermission(MEDIA_PERMISSION_LEVEL) == PackageManager.PERMISSION_GRANTED
         permissionScanPending = savedInstanceState?.getBoolean("pendingPermissionScan") == true &&
             lastObservedAudioPermission == true
@@ -458,6 +479,26 @@ class MainActivity : ComponentActivity() {
 
                 val navController = rememberNavController()
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
+
+                // [nbx v62] 收到删除请求 → 弹系统授权框（createDeleteRequest）
+                LaunchedEffect(Unit) {
+                    MediaDeleteBus.requests.collect { req ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            runCatching {
+                                val request = MediaStore.createDeleteRequest(
+                                    this@MainActivity.contentResolver,
+                                    listOf(req.uri),
+                                )
+                                pendingDeleteCallback = req.onResult
+                                mediaDeleteLauncher.launch(
+                                    IntentSenderRequest.Builder(request.intentSender).build()
+                                )
+                            }.onFailure { req.onResult(false) }
+                        } else {
+                            req.onResult(false)
+                        }
+                    }
+                }
 
                 val tabOpenedFromShortcut = remember {
                     // reroute to library page for new layout is handled in NavHost section
@@ -808,6 +849,10 @@ class MainActivity : ComponentActivity() {
                                     composable("settings/storage") {
                                         StorageSettings(navController, scrollBehavior)
                                     }
+                                    // [nbx v65] WebDAV 备份与同步
+                                    composable("settings/backup") {
+                                        BackupSettingsScreen(navController, scrollBehavior)
+                                    }
                                     composable("settings/local") {
                                         LocalFoldersSettings(navController, scrollBehavior)
                                     }
@@ -1092,20 +1137,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            AppUpdatePrompt(
-                                state = appUpdateState,
-                                viewModel = appUpdateViewModel,
-                                canShow = isActivityResumed && hasActivityWindowFocus && startupScanComplete &&
-                                    navBackStackEntry?.destination?.route == Screens.Songs.route &&
-                                    playerBottomSheetState.isCollapsed &&
-                                    drawerState.currentValue == DrawerValue.Closed &&
-                                    drawerState.targetValue == DrawerValue.Closed &&
-                                    !menuState.isVisible && snackbarHostState.currentSnackbarData == null,
-                                onViewUpdate = {
-                                    navController.navigate("settings/about") { launchSingleTop = true }
-                                },
-                            )
-
+                            // [nbx v65] 主动更新弹窗已移除，更新仅在 设置→关于 手动检查
                             val playbackErrorDialogInfo by playerConnection?.playbackErrorDialogInfo?.collectAsState()
                                 ?: remember { mutableStateOf(null) }
 
