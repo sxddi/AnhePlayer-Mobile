@@ -8,7 +8,7 @@
 
 | 项目 | 说明 |
 |---|---|
-| 基线 | 上游 `raclen/AnhePlayer-Mobile` v2.0.44（保留 fork，未合并官方 v2.0.45+ 变更） |
+| 基线 | 上游 `raclen/AnhePlayer-Mobile` v2.0.44 |
 | 版本标识 | `versionName = 2.0.44` 表示所基于的上游版本；应用内「关于」显示自用迭代号（当前 v68）；`versionCode` 为自用版自增编号 |
 | 包名 | `com.dd3boh.outertune.coexist`，可与官方包共存 |
 | 定位 | 主打**本地音乐使用** + 下载在线歌曲；音源脚本由用户自行导入，不内置 |
