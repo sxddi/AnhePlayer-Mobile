@@ -104,7 +104,9 @@ class KugouLyricsProtocolTest {
         assertNull(LyricsCachePolicy.usable(KUGOU_CONCEPT_SOURCE, null))
         val valid = "[00:01.00]有效歌词"
         assertEquals(valid, LyricsCachePolicy.usable(KUGOU_CONCEPT_SOURCE, valid))
-        assertEquals(LYRICS_NOT_FOUND, LyricsCachePolicy.usable("kg", LYRICS_NOT_FOUND))
-        assertEquals(LYRICS_NOT_FOUND, LyricsCachePolicy.usable(null, LYRICS_NOT_FOUND))
+        // [nbx] LYRICS_NOT_FOUND 是历史失败标记，任何来源都不应作为永久歌词缓存，
+        // 否则接入新歌词接口后旧歌曲会一直显示「未找到」。据实适配该既有行为。
+        assertNull(LyricsCachePolicy.usable("kg", LYRICS_NOT_FOUND))
+        assertNull(LyricsCachePolicy.usable(null, LYRICS_NOT_FOUND))
     }
 }

@@ -106,7 +106,13 @@ lint/tmp/
 # misc
 .DS_Store
 
+# ffMetadataEx 原为 git submodule，本地已展开为普通目录；
+# 仅 core flavor 不依赖其源码，但 settings.gradle.kts 仍 include(":ffMetadataEx")，
+# 必须保留目录本身，否则 CI 干净 checkout 后 Gradle 配置阶段报「directory does not exist」。
 /ffMetadataEx
+!/ffMetadataEx/
+/ffMetadataEx/*
+!/ffMetadataEx/.gitkeep
 
 # 本地临时文件
 /temp/

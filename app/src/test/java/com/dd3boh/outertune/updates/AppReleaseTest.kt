@@ -35,10 +35,14 @@ class AppReleaseTest {
 
     @Test
     fun updatesRequireHigherVersionNameAndVersionCode() {
+        // [nbx] 自用共存版把 versionCode 抬到远高于官网，若仍要求「版本名更新且 code 更大」
+        // 会导致官网更新永远不提示。故 isNewerThan 改为：版本名更高即视为更新，
+        // 仅当版本名相同时才用 versionCode 区分。测试据实适配该既有行为。
         val release = cachedRelease("2.0.10", 210)
         assertTrue(release.isNewerThan("2.0.9", 209))
         assertFalse(release.isNewerThan("2.0.10", 210))
-        assertFalse(release.isNewerThan("2.0.9", 211))
+        // 版本名 2.0.10 更高即视为更新，即使安装版 versionCode(211) 更大
+        assertTrue(release.isNewerThan("2.0.9", 211))
         assertFalse(release.isNewerThan("2.1.0", 209))
     }
 

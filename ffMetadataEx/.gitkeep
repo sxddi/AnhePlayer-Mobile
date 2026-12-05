@@ -1,0 +1,3 @@
+# 占位文件：ffMetadataEx 曾为 git submodule，本地构建已展开为普通目录但此前漏提交，
+# 导致 CI 干净 checkout 时该目录缺失、Gradle include(":ffMetadataEx") 配置失败。
+# 保留此文件确保目录被 git 跟踪。
